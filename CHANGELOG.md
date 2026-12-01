@@ -4,9 +4,17 @@ All notable changes to **Thread Engine**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.12.0] — 2026-12-01
+## [0.13.0] — 2026-12-01
 
-_Introducing Reed, a new engine library for coordinating the machines in a mesh, with leader election and fenced job leases._
+_Reed, the mesh coordinator library, has been removed from the engine._
+
+### Removed
+- The Reed mesh coordinator crate (`thread-reed`) is gone. It handled capability cards, deterministic leader election and fenced job leases. It has also been dropped from the crate list in the README. **(BREAKING)**
+- Loom no longer depends on Reed or re-exports it, so code that used `loom::reed` must be changed. Leader election and job leases are no longer available through the engine. **(BREAKING)**
+
+Codex impact: sys-loom, estate-reed
+
+## [0.12.0] — 2026-12-01
 
 ### Added
 - New Reed library (`thread-reed`), also available to Loom embedders as `loom::reed`. Machines describe their hardware, power state and toolchains with capability cards, and machines that see the same set of peers pick the same leader. Machines without a battery are preferred, followed by those running on mains power.

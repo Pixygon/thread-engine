@@ -22,7 +22,6 @@ anyone can build.
 | [`thread-conformance`](crates/thread-conformance) | Prove a corpus, a host or a relay honours the spec — **without** this implementation. |
 | [`thread-relay`](crates/thread-relay) | A self-hostable presence relay. |
 | [`thread-rendezvous`](crates/thread-rendezvous) | A self-hostable P2P signalling rendezvous. |
-| [`thread-reed`](crates/reed) | **Reed** — the mesh coordinator: capability cards, deterministic leader election and fenced job leases. |
 | [`weft-pack`](crates/weft-pack) | Weft package tooling. |
 
 ## Try it in two minutes
