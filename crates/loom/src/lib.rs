@@ -73,6 +73,7 @@ pub mod traveler;
 pub use traveler::{Instance, PoseSample, PresenceState, TravelerPose};
 pub use infinite_avatar;
 pub use infinite_manifest;
+pub use reed;
 
 // The most-used types, promoted to the crate root for ergonomic embedding.
 pub use assets::AssetSource;
