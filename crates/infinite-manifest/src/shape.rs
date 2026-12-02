@@ -61,6 +61,56 @@ pub struct Prim {
     /// Long axis for cylinder/capsule/cone/torus: `"y"` (default), `"x"`, `"z"`.
     #[serde(default = "axis_y", skip_serializing_if = "is_axis_y")]
     pub axis: String,
+    /// Hollow wall thickness in metres (`|d| - shell * 0.5`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shell: f32,
+    /// Extra edge rounding/chamfer in metres.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bevel: f32,
+    /// 3D metric SDF surface displacement kind: `""` | `"fbm"` | `"voronoi"` | `"strata"` | `"flutes"`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub displace: String,
+    /// Displacement amplitude in metres.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub displace_amp: f32,
+    /// Displacement spatial frequency (or flute count around circumference).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub displace_scale: f32,
+    /// Determinism seed for procedural 3D displacement.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub seed: u32,
+    /// X/Z scale taper from bottom `-0.5` to top `+0.5` along `axis`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub taper: f32,
+    /// Twist in degrees per metre along `axis`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub twist: f32,
+}
+
+impl Default for Prim {
+    fn default() -> Self {
+        Self {
+            prim: "sphere".into(),
+            at: [0.0; 3],
+            rot: 0.0,
+            rx: 0.0,
+            rz: 0.0,
+            r: half(),
+            size: None,
+            h: one(),
+            r2: 0.0,
+            rounded: 0.0,
+            axis: axis_y(),
+            shell: 0.0,
+            bevel: 0.0,
+            displace: String::new(),
+            displace_amp: 0.0,
+            displace_scale: 0.0,
+            seed: 0,
+            taper: 0.0,
+            twist: 0.0,
+        }
+    }
 }
 
 fn axis_y() -> String {
@@ -68,6 +118,9 @@ fn axis_y() -> String {
 }
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
+}
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 fn is_axis_y(a: &String) -> bool {
     a == "y"
@@ -127,6 +180,8 @@ fn swizzle_extent(e: [f32; 3], axis: &str) -> [f32; 3] {
 pub const PRIMS: &[&str] = &["sphere", "box", "cylinder", "capsule", "cone", "torus", "ellipsoid"];
 /// The combining ops this spec version knows.
 pub const OPS: &[&str] = &["union", "blend", "cut", "intersect"];
+/// Known 3D surface displacement kinds.
+pub const DISPLACE_KINDS: &[&str] = &["", "fbm", "voronoi", "strata", "flutes"];
 
 impl Shape {
     /// Validate the tree: known words, sane parameters, bounded depth.
@@ -145,6 +200,12 @@ impl Shape {
                 }
                 if p.prim == "box" && p.size.is_none() {
                     return Err("box needs a `size`".into());
+                }
+                if !DISPLACE_KINDS.contains(&p.displace.as_str()) {
+                    return Err(format!(
+                        "unknown displace '{}' — one of {DISPLACE_KINDS:?}",
+                        p.displace
+                    ));
                 }
                 Ok(())
             }
@@ -198,6 +259,53 @@ impl Shape {
                 };
                 // Y-rotation can grow the xz footprint up to the diagonal; a
                 // tilt can swing any extent anywhere, so take the whole radius.
+                let mut e = e;
+                if p.taper != 0.0 {
+                    let grow = 1.0 + 0.5 * p.taper.abs();
+                    match p.axis.as_str() {
+                        "x" => {
+                            e[1] *= grow;
+                            e[2] *= grow;
+                        }
+                        "z" => {
+                            e[0] *= grow;
+                            e[1] *= grow;
+                        }
+                        _ => {
+                            e[0] *= grow;
+                            e[2] *= grow;
+                        }
+                    }
+                }
+                if p.twist != 0.0 {
+                    match p.axis.as_str() {
+                        "x" => {
+                            let r = (e[1] * e[1] + e[2] * e[2]).sqrt();
+                            e[1] = r;
+                            e[2] = r;
+                        }
+                        "z" => {
+                            let r = (e[0] * e[0] + e[1] * e[1]).sqrt();
+                            e[0] = r;
+                            e[1] = r;
+                        }
+                        _ => {
+                            let r = (e[0] * e[0] + e[2] * e[2]).sqrt();
+                            e[0] = r;
+                            e[2] = r;
+                        }
+                    }
+                }
+                let pad = p.bevel.max(0.0)
+                    + (p.shell.max(0.0) * 0.5)
+                    + if p.displace.is_empty() {
+                        0.0
+                    } else {
+                        p.displace_amp.abs() * 1.15
+                    };
+                if pad > 0.0 {
+                    e = [e[0] + pad, e[1] + pad, e[2] + pad];
+                }
                 let d = (e[0] * e[0] + e[2] * e[2]).sqrt();
                 let e = if p.rx != 0.0 || p.rz != 0.0 {
                     let l = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();

@@ -13,11 +13,12 @@ use serde::{Deserialize, Serialize};
 
 /// The pattern kinds this spec version knows.
 pub const KINDS: &[&str] = &[
-    "fbm", "voronoi", "bricks", "checker", "wood", "veins", "flat",
+    "fbm", "voronoi", "bricks", "checker", "wood", "veins", "flat", "simplex", "cellular",
+    "strata", "weave", "brushed",
 ];
 
 /// Texture side-length cap — a manifest cannot make a browser bake 4K maps.
-pub const MAX_SIZE: u32 = 512;
+pub const MAX_SIZE: u32 = 1024;
 
 /// One procedural material: a pattern drives everything. The pattern's value
 /// (0–1 per texel) indexes the color ramp, lerps roughness/metallic between
@@ -103,6 +104,29 @@ fn rough_default() -> [f32; 2] {
 }
 fn size_default() -> u32 {
     256
+}
+
+impl Default for TextureRecipe {
+    fn default() -> Self {
+        Self {
+            kind: "fbm".to_string(),
+            scale: four(),
+            octaves: four_u(),
+            seed: 0,
+            colors: grey(),
+            roughness: rough_default(),
+            smoothness: None,
+            metallic: [0.0, 0.0],
+            height: 0.0,
+            ao: 0.0,
+            size: size_default(),
+            over: None,
+            mix: half_f(),
+            mask_scale: three(),
+            mask_seed: 0,
+            triplanar: 0.0,
+        }
+    }
 }
 
 impl TextureRecipe {

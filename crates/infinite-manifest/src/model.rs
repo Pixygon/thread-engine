@@ -26,8 +26,39 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::shape::{Group, Lathe, Prim, Shape};
+use crate::shape::{Group, Lathe, Prim, Shape, DISPLACE_KINDS};
 use crate::texture::TextureRecipe;
+
+/// Named PBR material presets synthesized automatically when `texture` is `None`.
+pub const PRESETS: &[&str] = &[
+    "marble",
+    "granite",
+    "ashlar",
+    "terracotta",
+    "oak",
+    "walnut",
+    "iron",
+    "bronze",
+    "gold",
+    "brass",
+    "copper",
+    "glass",
+    "porcelain",
+    "linen",
+    "leather",
+];
+
+/// Declarative attachment socket on a [`Model`]: either an explicit point `at`
+/// or a `ray` direction (`"top"`, `"bottom"`, `"front"`, `"back"`, `"left"`,
+/// `"right"`) cast onto the meshed surface so sockets track parametric bounds.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ModelSocket {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "is_zero_vec3")]
+    pub at: [f32; 3],
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ray: String,
+}
 
 /// A complete model: named, in parts, PBR-ready.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,6 +71,20 @@ pub struct Model {
     /// single default-stone part — a model is never material-less.
     #[serde(default)]
     pub materials: Vec<PartMaterial>,
+    /// Attachment points (explicit or raycast onto the built mesh).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sockets: Vec<ModelSocket>,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Self {
+            name: unnamed(),
+            nodes: Vec::new(),
+            materials: Vec::new(),
+            sockets: Vec::new(),
+        }
+    }
 }
 
 fn unnamed() -> String {
@@ -102,10 +147,89 @@ pub struct Node {
     /// Lathe profile as flat `r, y` pairs (`prim: "lathe"` only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profile: Vec<f32>,
+    /// Hollow wall thickness in metres (`|d| - shell * 0.5`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shell: f32,
+    /// Extra edge rounding/chamfer in metres.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bevel: f32,
+    /// 3D metric SDF surface displacement (`""` | `"fbm"` | `"voronoi"` | `"strata"` | `"flutes"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub displace: String,
+    /// Displacement amplitude in metres.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub displace_amp: f32,
+    /// Displacement spatial scale (or circumferential flute count).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub displace_scale: f32,
+    /// Determinism seed for 3D surface displacement.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub seed: u32,
+    /// X/Z scale taper from bottom `-0.5` to top `+0.5` along `axis`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub taper: f32,
+    /// Twist in degrees per metre along `axis`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub twist: f32,
+    /// Symmetric reflection across origin planes: `""` | `"x"` | `"z"` | `"xz"` | `"xyz"`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mirror: String,
+    /// Radial or linear array count (`> 1` stamps `repeat` copies).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub repeat: u32,
+    /// Radial array radius around Y when `repeat > 1`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub repeat_r: f32,
+    /// Linear array step `[dx, dy, dz]` when `repeat > 1` and `repeat_r == 0`.
+    #[serde(default, skip_serializing_if = "is_zero_vec3")]
+    pub repeat_step: [f32; 3],
+}
+
+impl Default for Node {
+    fn default() -> Self {
+        Self {
+            prim: "sphere".to_string(),
+            mode: add_mode(),
+            part: 0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            rot: 0.0,
+            rx: 0.0,
+            rz: 0.0,
+            axis: axis_y(),
+            r: half(),
+            r2: 0.0,
+            h: one(),
+            w: one(),
+            d: one(),
+            round: 0.0,
+            k: quarter(),
+            profile: Vec::new(),
+            shell: 0.0,
+            bevel: 0.0,
+            displace: String::new(),
+            displace_amp: 0.0,
+            displace_scale: 0.0,
+            seed: 0,
+            taper: 0.0,
+            twist: 0.0,
+            mirror: String::new(),
+            repeat: 0,
+            repeat_r: 0.0,
+            repeat_step: [0.0; 3],
+        }
+    }
 }
 
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
+}
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+fn is_zero_vec3(v: &[f32; 3]) -> bool {
+    v[0] == 0.0 && v[1] == 0.0 && v[2] == 0.0
 }
 
 fn add_mode() -> String {
@@ -198,6 +322,21 @@ pub struct Finish {
     /// darken): 1 = as carved stone always had it, 0 = factory-clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weathering: Option<f32>,
+    /// Named full-PBR material preset (`"marble"`, `"granite"`, `"ashlar"`,
+    /// `"terracotta"`, `"oak"`, `"walnut"`, `"iron"`, `"bronze"`, `"gold"`,
+    /// `"brass"`, `"copper"`, `"glass"`, `"porcelain"`, `"linen"`, `"leather"`).
+    /// Synthesizes a `TextureRecipe` + `Finish` defaults when `texture` is `None`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset: String,
+    /// Upward-facing (`normal.y > 0.35`) moss tint & matte blend (0..1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moss: Option<f32>,
+    /// Cavity & joint darkening (0..1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grime: Option<f32>,
+    /// Crease-angle threshold in degrees for sharp SDF normal splitting (default 38°).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crease_angle: Option<f32>,
 }
 
 impl Finish {
@@ -205,8 +344,277 @@ impl Finish {
         *self == Finish::default()
     }
 
+    /// Synthesize a rich procedural [`TextureRecipe`] for [`Self::preset`].
+    pub fn preset_texture(&self) -> Option<TextureRecipe> {
+        let r = match self.preset.as_str() {
+            "marble" => TextureRecipe {
+                kind: "veins".into(),
+                scale: 3.0,
+                octaves: 5,
+                seed: 5,
+                colors: vec![[0.52, 0.53, 0.56], [0.88, 0.87, 0.85], [0.97, 0.96, 0.94]],
+                roughness: [0.32, 0.16],
+                height: 0.12,
+                ao: 0.22,
+                triplanar: 0.5,
+                ..Default::default()
+            },
+            "granite" => TextureRecipe {
+                kind: "simplex".into(),
+                scale: 22.0,
+                octaves: 6,
+                seed: 11,
+                colors: vec![[0.30, 0.30, 0.33], [0.50, 0.49, 0.48], [0.66, 0.64, 0.61]],
+                roughness: [0.92, 0.72],
+                metallic: [0.0, 0.04],
+                height: 0.45,
+                ao: 0.45,
+                triplanar: 0.5,
+                ..Default::default()
+            },
+            "ashlar" => TextureRecipe {
+                kind: "bricks".into(),
+                scale: 4.0,
+                octaves: 4,
+                seed: 19,
+                colors: vec![[0.54, 0.51, 0.46], [0.74, 0.70, 0.63], [0.81, 0.77, 0.70]],
+                roughness: [0.94, 0.78],
+                height: 0.55,
+                ao: 0.55,
+                triplanar: 0.5,
+                ..Default::default()
+            },
+            "terracotta" => TextureRecipe {
+                kind: "simplex".into(),
+                scale: 5.0,
+                octaves: 5,
+                seed: 4,
+                colors: vec![[0.52, 0.26, 0.16], [0.70, 0.39, 0.24], [0.78, 0.47, 0.30]],
+                roughness: [0.82, 0.64],
+                height: 0.26,
+                ao: 0.25,
+                ..Default::default()
+            },
+            "oak" => TextureRecipe {
+                kind: "wood".into(),
+                scale: 4.0,
+                octaves: 4,
+                seed: 7,
+                colors: vec![[0.38, 0.25, 0.13], [0.58, 0.41, 0.23], [0.67, 0.49, 0.29]],
+                roughness: [0.68, 0.48],
+                height: 0.28,
+                ao: 0.22,
+                ..Default::default()
+            },
+            "walnut" => TextureRecipe {
+                kind: "wood".into(),
+                scale: 4.0,
+                octaves: 5,
+                seed: 23,
+                colors: vec![[0.16, 0.10, 0.06], [0.29, 0.18, 0.11], [0.38, 0.24, 0.15]],
+                roughness: [0.58, 0.38],
+                height: 0.24,
+                ao: 0.24,
+                ..Default::default()
+            },
+            "iron" => TextureRecipe {
+                kind: "simplex".into(),
+                scale: 7.0,
+                octaves: 4,
+                seed: 9,
+                colors: vec![[0.18, 0.19, 0.21], [0.32, 0.33, 0.35]],
+                roughness: [0.58, 0.38],
+                metallic: [0.92, 1.0],
+                height: 0.22,
+                ao: 0.28,
+                ..Default::default()
+            },
+            "bronze" => TextureRecipe {
+                kind: "brushed".into(),
+                scale: 6.0,
+                octaves: 4,
+                seed: 31,
+                colors: vec![[0.36, 0.25, 0.14], [0.58, 0.41, 0.23], [0.68, 0.50, 0.29]],
+                roughness: [0.46, 0.26],
+                metallic: [0.92, 1.0],
+                height: 0.16,
+                ao: 0.24,
+                ..Default::default()
+            },
+            "gold" => TextureRecipe {
+                kind: "brushed".into(),
+                scale: 6.0,
+                octaves: 3,
+                seed: 41,
+                colors: vec![[0.82, 0.62, 0.18], [0.98, 0.80, 0.30], [1.0, 0.86, 0.42]],
+                roughness: [0.26, 0.14],
+                metallic: [1.0, 1.0],
+                height: 0.08,
+                ao: 0.12,
+                ..Default::default()
+            },
+            "brass" => TextureRecipe {
+                kind: "brushed".into(),
+                scale: 6.0,
+                octaves: 3,
+                seed: 13,
+                colors: vec![[0.62, 0.49, 0.19], [0.86, 0.72, 0.32], [0.93, 0.80, 0.40]],
+                roughness: [0.36, 0.20],
+                metallic: [1.0, 1.0],
+                height: 0.10,
+                ao: 0.16,
+                ..Default::default()
+            },
+            "copper" => TextureRecipe {
+                kind: "brushed".into(),
+                scale: 6.0,
+                octaves: 4,
+                seed: 53,
+                colors: vec![[0.64, 0.31, 0.20], [0.88, 0.48, 0.33], [0.95, 0.58, 0.42]],
+                roughness: [0.34, 0.18],
+                metallic: [1.0, 1.0],
+                height: 0.10,
+                ao: 0.15,
+                ..Default::default()
+            },
+            "glass" => TextureRecipe {
+                kind: "simplex".into(),
+                scale: 3.0,
+                octaves: 3,
+                seed: 61,
+                colors: vec![[0.86, 0.93, 0.95], [0.94, 0.98, 0.99]],
+                roughness: [0.03, 0.07],
+                metallic: [0.0, 0.0],
+                height: 0.02,
+                ao: 0.0,
+                ..Default::default()
+            },
+            "porcelain" => TextureRecipe {
+                kind: "simplex".into(),
+                scale: 4.0,
+                octaves: 3,
+                seed: 71,
+                colors: vec![[0.91, 0.90, 0.88], [0.97, 0.96, 0.94]],
+                roughness: [0.16, 0.08],
+                metallic: [0.0, 0.0],
+                height: 0.04,
+                ao: 0.08,
+                ..Default::default()
+            },
+            "linen" => TextureRecipe {
+                kind: "weave".into(),
+                scale: 12.0,
+                octaves: 4,
+                seed: 83,
+                colors: vec![[0.74, 0.70, 0.62], [0.86, 0.82, 0.74], [0.90, 0.87, 0.80]],
+                roughness: [0.95, 0.84],
+                metallic: [0.0, 0.0],
+                height: 0.32,
+                ao: 0.30,
+                ..Default::default()
+            },
+            "leather" => TextureRecipe {
+                kind: "cellular".into(),
+                scale: 10.0,
+                octaves: 4,
+                seed: 97,
+                colors: vec![[0.24, 0.13, 0.08], [0.36, 0.20, 0.12], [0.42, 0.25, 0.15]],
+                roughness: [0.62, 0.42],
+                metallic: [0.0, 0.0],
+                height: 0.28,
+                ao: 0.25,
+                ..Default::default()
+            },
+            _ => return None,
+        };
+        Some(r)
+    }
+
     /// The preset's values with every explicit field laid over them.
     pub fn resolved(&self) -> Finish {
+        let pr: Finish = match self.preset.as_str() {
+            "marble" => Finish {
+                clearcoat: Some(0.35),
+                clearcoat_roughness: Some(0.14),
+                weathering: Some(0.15),
+                ..Default::default()
+            },
+            "granite" => Finish {
+                weathering: Some(0.45),
+                ..Default::default()
+            },
+            "ashlar" => Finish {
+                weathering: Some(0.40),
+                ..Default::default()
+            },
+            "terracotta" => Finish {
+                weathering: Some(0.25),
+                ..Default::default()
+            },
+            "oak" => Finish {
+                clearcoat: Some(0.20),
+                clearcoat_roughness: Some(0.35),
+                weathering: Some(0.15),
+                ..Default::default()
+            },
+            "walnut" => Finish {
+                clearcoat: Some(0.32),
+                clearcoat_roughness: Some(0.25),
+                weathering: Some(0.12),
+                ..Default::default()
+            },
+            "iron" => Finish {
+                weathering: Some(0.30),
+                ..Default::default()
+            },
+            "bronze" => Finish {
+                weathering: Some(0.25),
+                ..Default::default()
+            },
+            "gold" => Finish {
+                clearcoat: Some(0.35),
+                clearcoat_roughness: Some(0.12),
+                weathering: Some(0.05),
+                ..Default::default()
+            },
+            "brass" | "copper" => Finish {
+                weathering: Some(0.12),
+                ..Default::default()
+            },
+            "glass" => Finish {
+                roughness: Some(0.03),
+                transmission: Some(0.95),
+                thickness: Some(0.25),
+                ior: Some(1.50),
+                attenuation_color: Some([0.85, 0.95, 0.96]),
+                attenuation_distance: Some(1.5),
+                clearcoat: Some(1.0),
+                clearcoat_roughness: Some(0.03),
+                weathering: Some(0.0),
+                ..Default::default()
+            },
+            "porcelain" => Finish {
+                clearcoat: Some(0.92),
+                clearcoat_roughness: Some(0.05),
+                weathering: Some(0.04),
+                ..Default::default()
+            },
+            "linen" => Finish {
+                sheen: Some(0.85),
+                sheen_roughness: Some(0.75),
+                weathering: Some(0.08),
+                ..Default::default()
+            },
+            "leather" => Finish {
+                sheen: Some(0.25),
+                sheen_roughness: Some(0.55),
+                clearcoat: Some(0.18),
+                clearcoat_roughness: Some(0.38),
+                weathering: Some(0.18),
+                ..Default::default()
+            },
+            _ => Finish::default(),
+        };
         let p: Finish = match self.surface.as_str() {
             "gloss" => Finish { roughness: Some(0.32), clearcoat: Some(1.0), clearcoat_roughness: Some(0.08), sheen: Some(0.3), weathering: Some(0.0), ..Default::default() },
             "matte" => Finish { roughness: Some(0.78), weathering: Some(0.0), ..Default::default() },
@@ -222,18 +630,22 @@ impl Finish {
         };
         Finish {
             surface: self.surface.clone(),
-            roughness: self.roughness.or(p.roughness),
-            metallic: self.metallic.or(p.metallic),
-            clearcoat: self.clearcoat.or(p.clearcoat),
-            clearcoat_roughness: self.clearcoat_roughness.or(p.clearcoat_roughness),
-            sheen: self.sheen.or(p.sheen),
-            sheen_roughness: self.sheen_roughness.or(p.sheen_roughness),
-            transmission: self.transmission.or(p.transmission),
-            ior: self.ior.or(p.ior),
-            thickness: self.thickness.or(p.thickness),
-            attenuation_color: self.attenuation_color.or(p.attenuation_color),
-            attenuation_distance: self.attenuation_distance.or(p.attenuation_distance),
-            weathering: self.weathering.or(p.weathering),
+            preset: self.preset.clone(),
+            roughness: self.roughness.or(p.roughness).or(pr.roughness),
+            metallic: self.metallic.or(p.metallic).or(pr.metallic),
+            clearcoat: self.clearcoat.or(p.clearcoat).or(pr.clearcoat),
+            clearcoat_roughness: self.clearcoat_roughness.or(p.clearcoat_roughness).or(pr.clearcoat_roughness),
+            sheen: self.sheen.or(p.sheen).or(pr.sheen),
+            sheen_roughness: self.sheen_roughness.or(p.sheen_roughness).or(pr.sheen_roughness),
+            transmission: self.transmission.or(p.transmission).or(pr.transmission),
+            ior: self.ior.or(p.ior).or(pr.ior),
+            thickness: self.thickness.or(p.thickness).or(pr.thickness),
+            attenuation_color: self.attenuation_color.or(p.attenuation_color).or(pr.attenuation_color),
+            attenuation_distance: self.attenuation_distance.or(p.attenuation_distance).or(pr.attenuation_distance),
+            weathering: self.weathering.or(p.weathering).or(pr.weathering),
+            moss: self.moss,
+            grime: self.grime,
+            crease_angle: self.crease_angle,
         }
     }
 }
@@ -302,49 +714,82 @@ impl Model {
             if n.prim == "lathe" && n.profile.len() < 6 {
                 return Err(format!("step {i}: a lathe profile needs 3+ `r y` pairs"));
             }
+            if !DISPLACE_KINDS.contains(&n.displace.as_str()) {
+                return Err(format!("step {i}: unknown displace '{}'", n.displace));
+            }
+            if !matches!(
+                n.mirror.as_str(),
+                "" | "x" | "y" | "z" | "xz" | "xy" | "yz" | "xyz"
+            ) {
+                return Err(format!("step {i}: unknown mirror '{}'", n.mirror));
+            }
         }
-        for m in &self.materials {
+        for (i, m) in self.materials.iter().enumerate() {
             if let Some(t) = &m.texture {
                 t.validate()?;
+            }
+            if !m.finish.preset.is_empty() && !PRESETS.contains(&m.finish.preset.as_str()) {
+                return Err(format!(
+                    "material {i}: unknown preset '{}' — one of {PRESETS:?}",
+                    m.finish.preset
+                ));
+            }
+        }
+        for (i, s) in self.sockets.iter().enumerate() {
+            if s.name.trim().is_empty() {
+                return Err(format!("socket {i}: name must not be empty"));
+            }
+            if !matches!(
+                s.ray.as_str(),
+                "" | "top" | "bottom" | "front" | "back" | "left" | "right"
+            ) {
+                return Err(format!("socket {i}: unknown ray '{}'", s.ray));
             }
         }
         self.resolve()?;
         Ok(())
     }
 
+    /// Alias for [`Self::resolve`]: fold flat steps (expanding `repeat` and `mirror`) into per-part shapes.
+    pub fn to_part_shapes(&self) -> Result<Vec<ResolvedPart>, String> {
+        self.resolve()
+    }
+
     /// Fold the flat steps into one [`Shape`] per part, in part order.
     pub fn resolve(&self) -> Result<Vec<ResolvedPart>, String> {
         let mut parts: Vec<(u32, Option<Shape>)> = Vec::new();
-        for n in &self.nodes {
-            let leaf = node_shape(n);
-            let slot = match parts.iter_mut().find(|(p, _)| *p == n.part) {
-                Some(s) => s,
-                None => {
-                    parts.push((n.part, None));
-                    parts.last_mut().expect("just pushed")
-                }
-            };
-            slot.1 = Some(match slot.1.take() {
-                // The first step of a part is the seed, whatever its mode.
-                None => leaf,
-                Some(acc) => {
-                    let op = match n.mode.as_str() {
-                        "blend" => "blend",
-                        "cut" => "cut",
-                        "intersect" => "intersect",
-                        _ => "union",
-                    };
-                    Shape::Group(Group {
-                        op: op.to_string(),
-                        k: n.k,
-                        at: [0.0; 3],
-                        rot: 0.0,
-                        rx: 0.0,
-                        rz: 0.0,
-                        parts: vec![acc, leaf],
-                    })
-                }
-            });
+        for raw_node in &self.nodes {
+            for n in expand_node(raw_node) {
+                let leaf = node_shape(&n);
+                let slot = match parts.iter_mut().find(|(p, _)| *p == n.part) {
+                    Some(s) => s,
+                    None => {
+                        parts.push((n.part, None));
+                        parts.last_mut().expect("just pushed")
+                    }
+                };
+                slot.1 = Some(match slot.1.take() {
+                    // The first step of a part is the seed, whatever its mode.
+                    None => leaf,
+                    Some(acc) => {
+                        let op = match n.mode.as_str() {
+                            "blend" => "blend",
+                            "cut" => "cut",
+                            "intersect" => "intersect",
+                            _ => "union",
+                        };
+                        Shape::Group(Group {
+                            op: op.to_string(),
+                            k: n.k,
+                            at: [0.0; 3],
+                            rot: 0.0,
+                            rx: 0.0,
+                            rz: 0.0,
+                            parts: vec![acc, leaf],
+                        })
+                    }
+                });
+            }
         }
         let mut out = Vec::new();
         for (part, shape) in parts {
@@ -376,6 +821,79 @@ impl Model {
     }
 }
 
+/// Expand declarative `repeat` (radial ring or linear step) and `mirror`
+/// (`x` / `z` / `xz` / `xyz`) combinators into concrete carving steps.
+fn expand_node(base: &Node) -> Vec<Node> {
+    let mut one = base.clone();
+    one.repeat = 0;
+    one.repeat_r = 0.0;
+    one.repeat_step = [0.0; 3];
+    one.mirror.clear();
+
+    let count = base.repeat.min(256);
+    let mut repeated = Vec::new();
+    if count > 1 {
+        let is_radial = base.repeat_r > 0.0 || is_zero_vec3(&base.repeat_step);
+        for i in 0..count {
+            let mut c = one.clone();
+            if is_radial {
+                let deg = i as f32 * 360.0 / count as f32;
+                let (s, cs) = deg.to_radians().sin_cos();
+                if base.repeat_r > 0.0 {
+                    c.x = base.x + base.repeat_r * s;
+                    c.z = base.z + base.repeat_r * cs;
+                } else {
+                    c.x = base.x * cs + base.z * s;
+                    c.z = base.z * cs - base.x * s;
+                }
+                c.rot = base.rot + deg;
+            } else {
+                let t = i as f32;
+                c.x = base.x + t * base.repeat_step[0];
+                c.y = base.y + t * base.repeat_step[1];
+                c.z = base.z + t * base.repeat_step[2];
+            }
+            repeated.push(c);
+        }
+    } else {
+        repeated.push(one);
+    }
+
+    let mut out = repeated;
+    for axis in ['x', 'y', 'z'] {
+        if base.mirror.contains(axis) {
+            let cur = std::mem::take(&mut out);
+            for item in cur {
+                let mut m = item.clone();
+                match axis {
+                    'x' => {
+                        m.x = -m.x;
+                        m.rot = -m.rot;
+                        m.rz = -m.rz;
+                    }
+                    'y' => {
+                        m.y = -m.y;
+                        m.rx = -m.rx;
+                        m.rz = -m.rz;
+                    }
+                    'z' => {
+                        m.z = -m.z;
+                        m.rot = -m.rot;
+                        m.rx = -m.rx;
+                    }
+                    _ => {}
+                }
+                let same = m == item;
+                out.push(item);
+                if !same {
+                    out.push(m);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// One step's own volume, positioned.
 fn node_shape(n: &Node) -> Shape {
     let at = [n.x, n.y, n.z];
@@ -400,6 +918,14 @@ fn node_shape(n: &Node) -> Shape {
         r2: n.r2,
         rounded: n.round,
         axis: n.axis.clone(),
+        shell: n.shell,
+        bevel: n.bevel,
+        displace: n.displace.clone(),
+        displace_amp: n.displace_amp,
+        displace_scale: n.displace_scale,
+        seed: n.seed,
+        taper: n.taper,
+        twist: n.twist,
     })
 }
 
@@ -458,5 +984,41 @@ mod tests {
             serde_json::from_str(r#"{ "nodes": [ { "prim": "lathe", "profile": [0,0] } ] }"#)
                 .unwrap();
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn mirror_repeat_and_presets_expand_while_default_json_stays_canonical() {
+        // Default/zero fields are omitted on serialization so canonical JSON is unchanged.
+        let minimal: Model = serde_json::from_str(r#"{ "nodes": [ { "prim": "sphere" } ] }"#).unwrap();
+        let ser = serde_json::to_string(&minimal).unwrap();
+        for absent in [
+            "shell", "bevel", "displace", "taper", "twist", "mirror", "repeat", "sockets",
+            "preset", "moss", "grime", "crease_angle",
+        ] {
+            assert!(!ser.contains(absent), "{absent} must not serialize when unset: {ser}");
+        }
+
+        // `mirror: "xz"` stamps 4 table legs; radial `repeat` stamps a ring of 6 pins.
+        let m: Model = serde_json::from_str(
+            r#"{
+                "name": "stool",
+                "nodes": [
+                    { "prim": "cylinder", "r": 0.4, "h": 0.08, "y": 0.5 },
+                    { "prim": "cylinder", "r": 0.04, "h": 0.5, "x": 0.25, "z": 0.25, "y": 0.25, "mirror": "xz" },
+                    { "prim": "sphere", "r": 0.03, "y": 0.54, "repeat": 6, "repeat_r": 0.32 }
+                ],
+                "materials": [{ "preset": "walnut", "weathering": 0.3 }],
+                "sockets": [{ "name": "seat", "ray": "top" }]
+            }"#,
+        )
+        .unwrap();
+        m.validate().unwrap();
+        for p in PRESETS {
+            let f = Finish {
+                preset: (*p).to_string(),
+                ..Default::default()
+            };
+            assert!(f.preset_texture().is_some(), "preset {p} synthesizes texture");
+        }
     }
 }

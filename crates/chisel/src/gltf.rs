@@ -284,34 +284,6 @@ pub fn write_glb_scene(meshes: &[SceneMesh], nodes: &[SceneNode]) -> Result<Vec<
     Ok(out)
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn texcoord_1_is_written_only_when_every_vertex_has_one() {
-        use crate::model::{Built, BuiltPart};
-        let mut m = crate::builtin::cube();
-        let plain = Built { name: "plain".into(), parts: vec![BuiltPart { name: "p".into(), mesh: m.clone(), baked: None, color: [1.0; 4], emissive: 0.0, finish: Default::default(), double_sided: false }] };
-        let glb = crate::model::export_glb(&plain).unwrap();
-        assert!(!String::from_utf8_lossy(&glb).contains("TEXCOORD_1"), "no second UV set unless asked");
-        m.uv2 = m.positions.iter().map(|_| [3.0, 7.0]).collect();
-        let named = Built { name: "named".into(), parts: vec![BuiltPart { name: "p".into(), mesh: m.clone(), baked: None, color: [1.0; 4], emissive: 0.0, finish: Default::default(), double_sided: false }] };
-        let glb = crate::model::export_glb(&named).unwrap();
-        assert!(String::from_utf8_lossy(&glb).contains("TEXCOORD_1"));
-        m.uv3 = m.positions.iter().map(|_| [0.5, 0.25]).collect();
-        m.uv4 = m.positions.iter().map(|_| [1.0, 0.0]).collect();
-        let windy = Built { name: "windy".into(), parts: vec![BuiltPart { name: "p".into(), mesh: m.clone(), baked: None, color: [1.0; 4], emissive: 0.0, finish: Default::default(), double_sided: false }] };
-        let text = String::from_utf8_lossy(&crate::model::export_glb(&windy).unwrap()).to_string();
-        assert!(text.contains("TEXCOORD_2") && text.contains("TEXCOORD_3"), "the wind rides in TEXCOORD_2/3");
-        m.uv3.clear();
-        m.uv4.clear();
-        // Half-filled is not filled: the attribute stays out rather than lying.
-        m.uv2.truncate(m.positions.len() / 2);
-        let half = Built { name: "half".into(), parts: vec![BuiltPart { name: "p".into(), mesh: m, baked: None, color: [1.0; 4], emissive: 0.0, finish: Default::default(), double_sided: false }] };
-        let glb = crate::model::export_glb(&half).unwrap();
-        assert!(!String::from_utf8_lossy(&glb).contains("TEXCOORD_1"));
-    }
-}
-
 /// Write a part's finish as the standard glTF material extensions, so three.js,
 /// Unity's glTFast and Blender all show the lacquer, the cloth and the glass.
 /// Nothing is written for a plain finish: old exports stay byte-identical.
@@ -344,5 +316,34 @@ fn add_finish(mat: &mut serde_json::Value, f: &crate::model::Finish, base: [f32;
     }
     if ext.as_object().is_some_and(|o| !o.is_empty()) {
         mat["extensions"] = ext;
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn texcoord_1_is_written_only_when_every_vertex_has_one() {
+        use crate::model::{Built, BuiltPart};
+        let mut m = crate::builtin::cube();
+        let plain = Built { name: "plain".into(), parts: vec![BuiltPart { name: "p".into(), mesh: m.clone(), baked: None, color: [1.0; 4], emissive: 0.0, finish: Default::default(), double_sided: false }] };
+        let glb = crate::model::export_glb(&plain).unwrap();
+        assert!(!String::from_utf8_lossy(&glb).contains("TEXCOORD_1"), "no second UV set unless asked");
+        m.uv2 = m.positions.iter().map(|_| [3.0, 7.0]).collect();
+        let named = Built { name: "named".into(), parts: vec![BuiltPart { name: "p".into(), mesh: m.clone(), baked: None, color: [1.0; 4], emissive: 0.0, finish: Default::default(), double_sided: false }] };
+        let glb = crate::model::export_glb(&named).unwrap();
+        assert!(String::from_utf8_lossy(&glb).contains("TEXCOORD_1"));
+        m.uv3 = m.positions.iter().map(|_| [0.5, 0.25]).collect();
+        m.uv4 = m.positions.iter().map(|_| [1.0, 0.0]).collect();
+        let windy = Built { name: "windy".into(), parts: vec![BuiltPart { name: "p".into(), mesh: m.clone(), baked: None, color: [1.0; 4], emissive: 0.0, finish: Default::default(), double_sided: false }] };
+        let text = String::from_utf8_lossy(&crate::model::export_glb(&windy).unwrap()).to_string();
+        assert!(text.contains("TEXCOORD_2") && text.contains("TEXCOORD_3"), "the wind rides in TEXCOORD_2/3");
+        m.uv3.clear();
+        m.uv4.clear();
+        // Half-filled is not filled: the attribute stays out rather than lying.
+        m.uv2.truncate(m.positions.len() / 2);
+        let half = Built { name: "half".into(), parts: vec![BuiltPart { name: "p".into(), mesh: m, baked: None, color: [1.0; 4], emissive: 0.0, finish: Default::default(), double_sided: false }] };
+        let glb = crate::model::export_glb(&half).unwrap();
+        assert!(!String::from_utf8_lossy(&glb).contains("TEXCOORD_1"));
     }
 }

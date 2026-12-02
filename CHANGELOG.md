@@ -4,9 +4,25 @@ All notable changes to **Thread Engine**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.13.0] — 2026-12-01
+## [0.14.0] — 2026-12-02
 
-_Reed, the mesh coordinator library, has been removed from the engine._
+_Added automated model critique, plus new carving modifiers (twist, taper, bevel, displacement) and sharper mesh detail._
+
+### Added
+- Added an automated model critique tool that checks carved models for floating/disconnected parts, ground alignment, tipping stability, degenerate sliver triangles, and UV stretch — returning a quality score plus concrete, actionable suggestions for fixing issues.
+- Primitives now support new shape modifiers: twist, taper, bevel, and true 3D surface displacement (fbm, voronoi/rock, strata, and flutes patterns) for carving boulders, fluted columns, and other organic or architectural detail directly into shapes.
+
+### Changed
+- Boolean groups and cuts now use consistent world-metric box UV projection instead of inheriting the seed part's UV mode, fixing UV smearing across perpendicular faces introduced by cuts. **(BREAKING)**
+- Adjusted the ambient-occlusion-style surface shading curve for a subtler, more realistic wear/weathering look.
+
+### Improved
+- Raised the maximum mesh resolution cap from 96 to 128, allowing finer detail on more complex carved models.
+- Meshing now applies crease-angle based normal splitting by default (38°), giving sharper, more accurate shading at hard edges created by boolean cuts and intersections.
+
+Codex impact: sys-chisel, sys-grove, sys-terra, sys-loom
+
+## [0.13.0] — 2026-12-01
 
 ### Removed
 - The Reed mesh coordinator crate (`thread-reed`) is gone. It handled capability cards, deterministic leader election and fenced job leases. It has also been dropped from the crate list in the README. **(BREAKING)**

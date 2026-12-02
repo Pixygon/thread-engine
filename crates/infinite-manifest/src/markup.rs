@@ -504,6 +504,24 @@ fn parse_shape_node(el: &Element) -> Result<crate::shape::Shape, String> {
                 r2: f("r2", if el.tag == "torus" { 0.15 } else { 0.0 }),
                 rounded: f("rounded", 0.0),
                 axis: el.attrs.get("axis").cloned().unwrap_or_else(|| "y".into()),
+                shell: f("shell", 0.0),
+                bevel: f("bevel", 0.0),
+                displace: el.attrs.get("displace").cloned().unwrap_or_default(),
+                displace_amp: el
+                    .attrs
+                    .get("displace-amp")
+                    .or_else(|| el.attrs.get("displace_amp"))
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .unwrap_or(0.0),
+                displace_scale: el
+                    .attrs
+                    .get("displace-scale")
+                    .or_else(|| el.attrs.get("displace_scale"))
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .unwrap_or(0.0),
+                seed: f("seed", 0.0) as u32,
+                taper: f("taper", 0.0),
+                twist: f("twist", 0.0),
             }))
         }
         "blend" | "cut" | "union" | "intersect" => {

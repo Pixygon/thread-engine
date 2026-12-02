@@ -110,17 +110,31 @@ const REPEAT_CAP: u32 = 128;
 fn node_ty() -> Ty {
     rec_ty(vec![
         ("axis", Ty::Text),
+        ("bevel", Ty::Fix),
         ("d", Ty::Fix),
+        ("displace", Ty::Text),
+        ("displace_amp", Ty::Fix),
+        ("displace_scale", Ty::Fix),
         ("h", Ty::Fix),
         ("k", Ty::Fix),
+        ("mirror", Ty::Text),
         ("mode", Ty::Text),
         ("part", Ty::Int),
         ("prim", Ty::Text),
         ("profile", fix_list_ty()),
         ("r", Ty::Fix),
         ("r2", Ty::Fix),
+        ("repeat", Ty::Int),
+        ("repeat_r", Ty::Fix),
+        ("repeat_step", fix_list_ty()),
         ("rot", Ty::Fix),
         ("round", Ty::Fix),
+        ("rx", Ty::Fix),
+        ("rz", Ty::Fix),
+        ("seed", Ty::Int),
+        ("shell", Ty::Fix),
+        ("taper", Ty::Fix),
+        ("twist", Ty::Fix),
         ("w", Ty::Fix),
         ("x", Ty::Fix),
         ("y", Ty::Fix),
@@ -165,7 +179,9 @@ fn material_ty() -> Ty {
         ("color", fix_list_ty()),
         ("emissive", Ty::Fix),
         ("name", Ty::Text),
+        ("preset", Ty::Text),
         ("resolution", Ty::Int),
+        ("surface", Ty::Text),
         ("texture", recipe_ty()),
         ("uv", Ty::Text),
         ("uv_scale", Ty::Fix),
@@ -179,6 +195,39 @@ fn model_ty() -> Ty {
     ])
 }
 
+const NODE_FIELDS: &[&str] = &[
+    "axis",
+    "bevel",
+    "d",
+    "displace",
+    "displace_amp",
+    "displace_scale",
+    "h",
+    "k",
+    "mirror",
+    "mode",
+    "part",
+    "prim",
+    "profile",
+    "r",
+    "r2",
+    "repeat",
+    "repeat_r",
+    "repeat_step",
+    "rot",
+    "round",
+    "rx",
+    "rz",
+    "seed",
+    "shell",
+    "taper",
+    "twist",
+    "w",
+    "x",
+    "y",
+    "z",
+];
+
 /// Build one carving step, overriding the defaults that matter.
 fn node(prim: &str, over: Vec<(&str, Term)>) -> Term {
     let mut f: BTreeMap<String, Term> = BTreeMap::new();
@@ -186,9 +235,33 @@ fn node(prim: &str, over: Vec<(&str, Term)>) -> Term {
     f.insert("mode".into(), txt("add"));
     f.insert("part".into(), int(0));
     f.insert("axis".into(), txt("y"));
-    for k in ["x", "y", "z", "rot", "r2", "round"] {
+    for k in [
+        "x",
+        "y",
+        "z",
+        "rot",
+        "rx",
+        "rz",
+        "r2",
+        "round",
+        "shell",
+        "bevel",
+        "displace_amp",
+        "displace_scale",
+        "taper",
+        "twist",
+        "repeat_r",
+    ] {
         f.insert(k.into(), fx(0.0));
     }
+    f.insert("displace".into(), txt(""));
+    f.insert("mirror".into(), txt(""));
+    f.insert("seed".into(), int(0));
+    f.insert("repeat".into(), int(0));
+    f.insert(
+        "repeat_step".into(),
+        list(vec![fx(0.0), fx(0.0), fx(0.0)]),
+    );
     f.insert("r".into(), fx(0.5));
     for k in ["h", "w", "d"] {
         f.insert(k.into(), fx(1.0));
@@ -205,10 +278,7 @@ fn node(prim: &str, over: Vec<(&str, Term)>) -> Term {
 /// how every transform is written.
 fn copy_node(elem: u32, over: Vec<(&str, Term)>) -> Term {
     let mut f: BTreeMap<String, Term> = BTreeMap::new();
-    for k in [
-        "axis", "d", "h", "k", "mode", "part", "prim", "profile", "r", "r2", "rot", "round", "w",
-        "x", "y", "z",
-    ] {
+    for &k in NODE_FIELDS {
         f.insert(k.into(), get(var(elem), k));
     }
     for (k, v) in over {
@@ -319,6 +389,17 @@ pub fn package() -> Package {
             vec![Ty::Fix, Ty::Fix],
             nodes_ty(),
             list(vec![node("torus", vec![("r", var(1)), ("r2", var(0))])]),
+        ),
+    );
+    b.add(
+        "ellipsoid",
+        def(
+            vec![Ty::Fix, Ty::Fix, Ty::Fix],
+            nodes_ty(),
+            list(vec![node(
+                "ellipsoid",
+                vec![("w", var(2)), ("h", var(1)), ("d", var(0))],
+            )]),
         ),
     );
     b.add(
@@ -467,6 +548,83 @@ pub fn package() -> Package {
                 cap: CAP,
                 list: Box::new(var(1)),
                 body: Box::new(copy_node(0, vec![("axis", var(1))])),
+            },
+        ),
+    );
+    // tilt(nodes, rx, rz): pitch about X and roll about Z in degrees.
+    b.add(
+        "tilt",
+        def(
+            vec![nodes_ty(), Ty::Fix, Ty::Fix],
+            nodes_ty(),
+            Term::Map {
+                cap: CAP,
+                list: Box::new(var(2)),
+                body: Box::new(copy_node(
+                    0,
+                    vec![
+                        ("rx", add(get(var(0), "rx"), var(2))),
+                        ("rz", add(get(var(0), "rz"), var(1))),
+                    ],
+                )),
+            },
+        ),
+    );
+    // shell(nodes, thickness): hollow wall modifier (`|d| - shell * 0.5`).
+    b.add(
+        "shell",
+        def(
+            vec![nodes_ty(), Ty::Fix],
+            nodes_ty(),
+            Term::Map {
+                cap: CAP,
+                list: Box::new(var(1)),
+                body: Box::new(copy_node(0, vec![("shell", var(1))])),
+            },
+        ),
+    );
+    // displace(nodes, kind, amp, scale, seed): true 3D SDF surface displacement.
+    b.add(
+        "displace",
+        def(
+            vec![nodes_ty(), Ty::Text, Ty::Fix, Ty::Fix, Ty::Int],
+            nodes_ty(),
+            Term::Map {
+                cap: CAP,
+                list: Box::new(var(4)),
+                body: Box::new(copy_node(
+                    0,
+                    vec![
+                        ("displace", var(4)),
+                        ("displace_amp", var(3)),
+                        ("displace_scale", var(2)),
+                        ("seed", var(1)),
+                    ],
+                )),
+            },
+        ),
+    );
+    b.add(
+        "taper",
+        def(
+            vec![nodes_ty(), Ty::Fix],
+            nodes_ty(),
+            Term::Map {
+                cap: CAP,
+                list: Box::new(var(1)),
+                body: Box::new(copy_node(0, vec![("taper", var(1))])),
+            },
+        ),
+    );
+    b.add(
+        "twist",
+        def(
+            vec![nodes_ty(), Ty::Fix],
+            nodes_ty(),
+            Term::Map {
+                cap: CAP,
+                list: Box::new(var(1)),
+                body: Box::new(copy_node(0, vec![("twist", var(1))])),
             },
         ),
     );
@@ -884,8 +1042,131 @@ pub fn package() -> Package {
             ),
         ),
     );
-    // rock(r, seed): three spheres melted together and flattened — organic
-    // form from a deterministic "random" (sin is a hash you can verify).
+    // fluted_column(h, r): plinth, torus base, tapered 20-flute shaft, echinus, abacus.
+    b.add(
+        "fluted_column",
+        def(
+            vec![Ty::Fix, Ty::Fix],
+            nodes_ty(),
+            b.call(
+                "join",
+                vec![
+                    b.call(
+                        "join",
+                        vec![
+                            b.call(
+                                "at",
+                                vec![
+                                    b.call(
+                                        "cube",
+                                        vec![
+                                            mul(var(0), fx(2.2)),
+                                            mul(var(1), fx(0.05)),
+                                            mul(var(0), fx(2.2)),
+                                        ],
+                                    ),
+                                    fx(0.0),
+                                    mul(var(1), fx(0.025)),
+                                    fx(0.0),
+                                ],
+                            ),
+                            b.call(
+                                "at",
+                                vec![
+                                    b.call(
+                                        "torus",
+                                        vec![mul(var(0), fx(0.88)), mul(var(0), fx(0.13))],
+                                    ),
+                                    fx(0.0),
+                                    mul(var(1), fx(0.075)),
+                                    fx(0.0),
+                                ],
+                            ),
+                        ],
+                    ),
+                    b.call(
+                        "join",
+                        vec![
+                            b.call(
+                                "at",
+                                vec![
+                                    b.call(
+                                        "displace",
+                                        vec![
+                                            b.call(
+                                                "taper",
+                                                vec![
+                                                    b.call(
+                                                        "cylinder",
+                                                        vec![
+                                                            mul(var(0), fx(0.80)),
+                                                            mul(var(1), fx(0.82)),
+                                                        ],
+                                                    ),
+                                                    fx(-0.14),
+                                                ],
+                                            ),
+                                            txt("flutes"),
+                                            mul(var(0), fx(0.065)),
+                                            fx(20.0),
+                                            int(0),
+                                        ],
+                                    ),
+                                    fx(0.0),
+                                    mul(var(1), fx(0.485)),
+                                    fx(0.0),
+                                ],
+                            ),
+                            b.call(
+                                "join",
+                                vec![
+                                    b.call(
+                                        "at",
+                                        vec![
+                                            b.call(
+                                                "torus",
+                                                vec![
+                                                    mul(var(0), fx(0.76)),
+                                                    mul(var(0), fx(0.11)),
+                                                ],
+                                            ),
+                                            fx(0.0),
+                                            mul(var(1), fx(0.915)),
+                                            fx(0.0),
+                                        ],
+                                    ),
+                                    b.call(
+                                        "round",
+                                        vec![
+                                            b.call(
+                                                "at",
+                                                vec![
+                                                    b.call(
+                                                        "cube",
+                                                        vec![
+                                                            mul(var(0), fx(2.15)),
+                                                            mul(var(1), fx(0.06)),
+                                                            mul(var(0), fx(2.15)),
+                                                        ],
+                                                    ),
+                                                    fx(0.0),
+                                                    mul(var(1), fx(0.97)),
+                                                    fx(0.0),
+                                                ],
+                                            ),
+                                            mul(var(0), fx(0.03)),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        ),
+    );
+    // rock(r, seed): genuinely angular/faceted boulder carved by 3D Voronoi
+    // fracture planes and sedimentary strata ledges over tilted ellipsoids.
     let jitter = |seed: Term, salt: f32, amp: f32| {
         mul(
             p1(PrimOp::FSin, add(mul(seed, fx(12.9898)), fx(salt))),
@@ -901,46 +1182,111 @@ pub fn package() -> Package {
                 "join",
                 vec![
                     b.call(
-                        "blend",
+                        "join",
                         vec![
                             b.call(
-                                "join",
+                                "at",
                                 vec![
                                     b.call(
-                                        "at",
-                                        vec![
-                                            b.call("sphere", vec![var(1)]),
-                                            fx(0.0),
-                                            mul(var(1), fx(0.8)),
-                                            fx(0.0),
-                                        ],
-                                    ),
-                                    b.call(
-                                        "join",
+                                        "spin",
                                         vec![
                                             b.call(
-                                                "at",
+                                                "tilt",
                                                 vec![
-                                                    b.call("sphere", vec![mul(var(1), fx(0.72))]),
-                                                    mul(var(1), jitter(var(0), 1.7, 0.6)),
-                                                    mul(var(1), fx(0.62)),
-                                                    mul(var(1), jitter(var(0), 4.3, 0.6)),
+                                                    b.call(
+                                                        "displace",
+                                                        vec![
+                                                            b.call(
+                                                                "ellipsoid",
+                                                                vec![
+                                                                    mul(
+                                                                        var(1),
+                                                                        add(
+                                                                            fx(2.05),
+                                                                            jitter(
+                                                                                var(0),
+                                                                                1.1,
+                                                                                0.32,
+                                                                            ),
+                                                                        ),
+                                                                    ),
+                                                                    mul(
+                                                                        var(1),
+                                                                        add(
+                                                                            fx(1.50),
+                                                                            jitter(
+                                                                                var(0),
+                                                                                3.7,
+                                                                                0.24,
+                                                                            ),
+                                                                        ),
+                                                                    ),
+                                                                    mul(
+                                                                        var(1),
+                                                                        add(
+                                                                            fx(1.82),
+                                                                            jitter(
+                                                                                var(0),
+                                                                                6.2,
+                                                                                0.32,
+                                                                            ),
+                                                                        ),
+                                                                    ),
+                                                                ],
+                                                            ),
+                                                            txt("fbm"),
+                                                            mul(var(1), fx(0.18)),
+                                                            div(
+                                                                fx(0.95),
+                                                                add(var(1), fx(0.15)),
+                                                            ),
+                                                            int(19),
+                                                        ],
+                                                    ),
+                                                    jitter(var(0), 2.3, 14.0),
+                                                    jitter(var(0), 5.1, 14.0),
                                                 ],
                                             ),
-                                            b.call(
-                                                "at",
-                                                vec![
-                                                    b.call("sphere", vec![mul(var(1), fx(0.58))]),
-                                                    mul(var(1), jitter(var(0), 8.1, -0.7)),
-                                                    mul(var(1), fx(0.52)),
-                                                    mul(var(1), jitter(var(0), 2.9, -0.5)),
-                                                ],
-                                            ),
+                                            jitter(var(0), 8.9, 180.0),
                                         ],
                                     ),
+                                    fx(0.0),
+                                    mul(var(1), fx(0.62)),
+                                    fx(0.0),
                                 ],
                             ),
-                            mul(var(1), fx(0.42)),
+                            b.call(
+                                "at",
+                                vec![
+                                    b.call(
+                                        "tilt",
+                                        vec![
+                                            b.call(
+                                                "displace",
+                                                vec![
+                                                    b.call(
+                                                        "ellipsoid",
+                                                        vec![
+                                                            mul(var(1), fx(1.45)),
+                                                            mul(var(1), fx(1.10)),
+                                                            mul(var(1), fx(1.30)),
+                                                        ],
+                                                    ),
+                                                    txt("strata"),
+                                                    mul(var(1), fx(0.14)),
+                                                    div(fx(3.2), add(var(1), fx(0.05))),
+                                                    int(47),
+                                                ],
+                                            ),
+                                            jitter(var(0), 7.4, -18.0),
+                                            jitter(var(0), 4.8, 12.0),
+                                        ],
+                                    ),
+                                    mul(var(1), jitter(var(0), 1.7, 0.48)),
+                                    mul(var(1), fx(0.45)),
+                                    mul(var(1), jitter(var(0), 4.3, 0.48)),
+                                ],
+                            ),
                         ],
                     ),
                     // sit it flat on the ground
@@ -1009,7 +1355,9 @@ pub fn package() -> Package {
             ("name", txt(name)),
             ("color", list(vec![fx(1.0), fx(1.0), fx(1.0), fx(1.0)])),
             ("emissive", fx(0.0)),
+            ("preset", txt("")),
             ("resolution", int(48)),
+            ("surface", txt("")),
             ("uv", txt(uv)),
             ("uv_scale", fx(0.5)),
             ("texture", {
@@ -1063,15 +1411,15 @@ pub fn package() -> Package {
         (
             "granite",
             recipe(
-                "voronoi",
-                7.0,
-                4,
+                "simplex",
+                22.0,
+                6,
                 11,
-                vec![[0.40, 0.40, 0.43], [0.56, 0.54, 0.52], [0.33, 0.33, 0.38]],
-                [0.95, 0.78],
-                [0.0, 0.05],
-                0.40,
-                0.45,
+                vec![[0.34, 0.34, 0.37], [0.54, 0.53, 0.51], [0.68, 0.66, 0.64]],
+                [0.92, 0.74],
+                [0.0, 0.04],
+                0.28,
+                0.35,
                 0.5,
             ),
             "auto",
@@ -1186,10 +1534,32 @@ pub fn package() -> Package {
                 ("name", get(var(3), "name")),
                 ("color", list(vec![var(2), var(1), var(0), fx(1.0)])),
                 ("emissive", get(var(3), "emissive")),
+                ("preset", get(var(3), "preset")),
                 ("resolution", get(var(3), "resolution")),
+                ("surface", get(var(3), "surface")),
                 ("uv", get(var(3), "uv")),
                 ("uv_scale", get(var(3), "uv_scale")),
                 ("texture", get(var(3), "texture")),
+            ]),
+        ),
+    );
+    // finish(material, surface): apply a physical Finish preset ("gloss", "matte",
+    // "plastic", "fabric", "metal", "gold", "shine", "glass", "jelly").
+    b.add(
+        "finish",
+        def(
+            vec![material_ty(), Ty::Text],
+            material_ty(),
+            rec(vec![
+                ("name", get(var(1), "name")),
+                ("color", get(var(1), "color")),
+                ("emissive", get(var(1), "emissive")),
+                ("preset", get(var(1), "preset")),
+                ("resolution", get(var(1), "resolution")),
+                ("surface", var(0)),
+                ("uv", get(var(1), "uv")),
+                ("uv_scale", get(var(1), "uv_scale")),
+                ("texture", get(var(1), "texture")),
             ]),
         ),
     );
@@ -1203,7 +1573,9 @@ pub fn package() -> Package {
                 ("name", get(var(1), "name")),
                 ("color", get(var(1), "color")),
                 ("emissive", var(0)),
+                ("preset", get(var(1), "preset")),
                 ("resolution", get(var(1), "resolution")),
+                ("surface", get(var(1), "surface")),
                 ("uv", get(var(1), "uv")),
                 ("uv_scale", get(var(1), "uv_scale")),
                 ("texture", get(var(1), "texture")),
@@ -1220,7 +1592,9 @@ pub fn package() -> Package {
                 ("name", get(var(1), "name")),
                 ("color", get(var(1), "color")),
                 ("emissive", get(var(1), "emissive")),
+                ("preset", get(var(1), "preset")),
                 ("resolution", get(var(1), "resolution")),
+                ("surface", get(var(1), "surface")),
                 ("uv", get(var(1), "uv")),
                 ("uv_scale", get(var(1), "uv_scale")),
                 ("texture", {
@@ -1310,6 +1684,7 @@ pub fn package() -> Package {
             Ty::List(Box::new(catalog_entry_ty)),
             list(vec![
                 entry("column", "column", vec!["h", "w*0.5"], "stone"),
+                entry("fluted_column", "fluted_column", vec!["h", "w*0.5"], "stone"),
                 entry("arch", "arch", vec!["w", "h", "d"], "stone"),
                 entry(
                     "stairs",
@@ -1546,11 +1921,13 @@ mod tests {
         let f = |v: f32| Value::Fix((v * FIX_SCALE as f32) as i64);
         for (name, args) in [
             ("column", vec![f(5.2), f(0.44)]),
+            ("fluted_column", vec![f(5.2), f(0.44)]),
             ("vase", vec![f(0.42), f(0.34), f(1.2)]),
             ("bowl", vec![f(0.5), f(0.06)]),
             ("arch", vec![f(3.0), f(4.0), f(0.6)]),
             ("table", vec![f(1.6), f(0.9), f(0.75)]),
             ("rock", vec![f(0.8), f(3.0)]),
+            ("ellipsoid", vec![f(1.2), f(0.8), f(1.0)]),
         ] {
             let v = call_export(&pkg, name, args);
             assert!(nodes_len(&v) >= 1, "{name} carved nothing");

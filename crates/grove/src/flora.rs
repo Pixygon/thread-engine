@@ -340,8 +340,12 @@ pub fn scatter(
             let w = 0.30 - 0.23 * sp.clumping;
             // Stragglers still grow between stands -- a hard zero outside
             // reads as a stencil, and real clearings are never quite empty.
+            // At `clumping = 0` the mask flattens to 1 so an unclumped species
+            // spreads evenly over everything the ground tolerates.
             let floor = 0.10 * (1.0 - sp.clumping);
-            let mask = floor + (1.0 - floor) * smoothstep(0.5 - w, 0.5 + w, cluster);
+            let raw_mask = floor + (1.0 - floor) * smoothstep(0.5 - w, 0.5 + w, cluster);
+            let clump_w = sp.clumping.clamp(0.0, 1.0).sqrt();
+            let mask = 1.0 - (1.0 - raw_mask) * clump_w;
             d *= mask;
             // Thinning by probability alone barely shows, because the spacing
             // rule already caps how many plants a dense patch can hold: making
@@ -487,18 +491,19 @@ impl Builder {
     }
     /// A quad, emitted on both faces. Grass with a missing back face goes black
     /// from half the compass, which is far more obvious than the extra tris.
-    fn quad2(&mut self, p: [[f32; 3]; 4], n: [f32; 3], c: [f32; 3], sway: [f32; 4]) {
+    fn quad2(&mut self, p: [[f32; 3]; 4], n: [f32; 3], c0: [f32; 3], c1: [f32; 3], sway: [f32; 4]) {
         let b = self.m.positions.len() as u32;
         let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let cols = [c0, c0, c1, c1];
         for i in 0..4 {
-            self.v(p[i], n, uv[i], c, sway[i]);
+            self.v(p[i], n, uv[i], cols[i], sway[i]);
         }
         self.tri(b, b + 1, b + 2);
         self.tri(b, b + 2, b + 3);
         let b2 = self.m.positions.len() as u32;
         let back = [-n[0], -n[1], -n[2]];
         for i in 0..4 {
-            self.v(p[i], back, uv[i], c, sway[i]);
+            self.v(p[i], back, uv[i], cols[i], sway[i]);
         }
         self.tri(b2, b2 + 2, b2 + 1);
         self.tri(b2, b2 + 3, b2 + 2);
@@ -573,8 +578,13 @@ fn blade(b: &mut Builder, pl: &Plant, width: f32, bend: f32, sway_scale: f32) {
         ];
         // Blades face the light more than they face the camera: an upward-biased
         // normal is what keeps a lawn from reading as a field of dark slivers.
-        let n = rot([0.35, 0.75, 0.0], yaw);
-        b.quad2(q, n, pl.color, [prev_s, prev_s, s, s]);
+        // Root-to-tip AO grounds the tuft in the soil and brightens sunlit tips.
+        let n = rot([0.35, 0.78, 0.0], yaw);
+        let shade0 = 0.74 + 0.34 * (prev[1] / h).clamp(0.0, 1.0);
+        let shade1 = 0.74 + 0.34 * (top[1] / h).clamp(0.0, 1.0);
+        let c0 = [pl.color[0] * shade0, pl.color[1] * shade0, pl.color[2] * shade0];
+        let c1 = [pl.color[0] * shade1, pl.color[1] * shade1, pl.color[2] * shade1];
+        b.quad2(q, n, c0, c1, [prev_s, prev_s, s, s]);
         prev = *top;
         prev_w = w;
         prev_s = s;
@@ -585,16 +595,19 @@ fn blade(b: &mut Builder, pl: &Plant, width: f32, bend: f32, sway_scale: f32) {
 fn cone(b: &mut Builder, c: [f32; 3], r: f32, h: f32, sides: usize, col: [f32; 3], sway: f32) {
     let base = b.m.positions.len() as u32;
     let apex = [c[0], c[1] + h, c[2]];
-    b.v(apex, [0.0, 1.0, 0.0], [0.5, 1.0], col, sway);
+    let col_top = [(col[0] * 1.06).min(1.0), (col[1] * 1.06).min(1.0), (col[2] * 1.03).min(1.0)];
+    let col_rim = [col[0] * 0.76, col[1] * 0.78, col[2] * 0.80];
+    b.v(apex, [0.0, 1.0, 0.0], [0.5, 1.0], col_top, sway);
     for i in 0..sides {
         let a = i as f32 / sides as f32 * std::f32::consts::TAU;
         let (s, co) = a.sin_cos();
         let p = [c[0] + co * r, c[1], c[2] + s * r];
         let n = {
-            let l = (h * h + r * r).sqrt().max(1e-5);
-            [co * h / l, r / l, s * h / l]
+            let up = r + h * 0.18;
+            let l = (h * h + up * up).sqrt().max(1e-5);
+            [co * h / l, up / l, s * h / l]
         };
-        b.v(p, n, [i as f32 / sides as f32, 0.0], col, sway * 0.55);
+        b.v(p, n, [i as f32 / sides as f32, 0.0], col_rim, sway * 0.55);
     }
     for i in 0..sides {
         let a = base + 1 + i as u32;
@@ -620,6 +633,13 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
         let v = ring as f32 / rings as f32;
         let phi = v * std::f32::consts::PI;
         let (sp, cp) = phi.sin_cos();
+        // Volumetric crown AO: sunlit dome on top, self-shadowed underside below.
+        let crown_ao = 0.64 + 0.42 * (cp * 0.5 + 0.5);
+        let ring_col = [
+            (col[0] * crown_ao).min(1.0),
+            (col[1] * crown_ao).min(1.0),
+            (col[2] * crown_ao).min(1.0),
+        ];
         for s in 0..seg {
             let u = s as f32 / seg as f32;
             let th = u * std::f32::consts::TAU;
@@ -628,14 +648,15 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
             // is the only part of a distant tree anyone actually sees.
             let k = 0.82 + rnd() * 0.36;
             let d = [sp * ct * k, cp * k, sp * st * k];
+            let ny = d[1] + 0.14;
             b.v(
                 [c[0] + d[0] * r[0], c[1] + d[1] * r[1], c[2] + d[2] * r[2]],
                 {
-                    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-5);
-                    [d[0] / l, d[1] / l, d[2] / l]
+                    let l = (d[0] * d[0] + ny * ny + d[2] * d[2]).sqrt().max(1e-5);
+                    [d[0] / l, ny / l, d[2] / l]
                 },
                 [u, v],
-                col,
+                ring_col,
                 sway,
             );
         }
@@ -652,15 +673,17 @@ fn blob(b: &mut Builder, c: [f32; 3], r: [f32; 3], seg: usize, rings: usize, col
     }
 }
 
-/// A tapered trunk. Never sways: a tree bends in its canopy, not its bole.
+/// A tapered trunk with basal root-collar flare. Never sways: a tree bends in
+/// its canopy, not its bole.
 fn trunk(b: &mut Builder, h: f32, r0: f32, r1: f32, sides: usize, col: [f32; 3]) {
     let base = b.m.positions.len() as u32;
     for ring in 0..2 {
-        let (y, r) = if ring == 0 { (0.0, r0) } else { (h, r1) };
+        let (y, r, shade) = if ring == 0 { (0.0, r0 * 1.24, 0.74) } else { (h, r1, 1.0) };
+        let rc = [col[0] * shade, col[1] * shade, col[2] * shade];
         for i in 0..sides {
             let a = i as f32 / sides as f32 * std::f32::consts::TAU;
             let (s, c) = a.sin_cos();
-            b.v([c * r, y, s * r], [c, 0.0, s], [i as f32 / sides as f32, y / h], col, 0.0);
+            b.v([c * r, y, s * r], [c, 0.0, s], [i as f32 / sides as f32, y / h], rc, 0.0);
         }
     }
     for i in 0..sides {
@@ -787,7 +810,13 @@ pub fn build(plants: &[Plant], table: &[Species], detail: Detail) -> chisel::Mes
                         let f = t as f32 / tiers as f32;
                         let y = h * (0.24 + f * 0.56);
                         let r = h * 0.30 * (1.0 - f * 0.62);
-                        cone(&mut b, [0.0, y, 0.0], r, h * 0.42, sides + 2, pl.color, (0.22 + f * 0.3) * scale);
+                        let tier_shade = 0.86 + 0.18 * f;
+                        let tc = [
+                            (pl.color[0] * tier_shade).min(1.0),
+                            (pl.color[1] * tier_shade).min(1.0),
+                            (pl.color[2] * tier_shade).min(1.0),
+                        ];
+                        cone(&mut b, [0.0, y, 0.0], r, h * 0.42, sides + 2, tc, (0.22 + f * 0.3) * scale);
                     }
                 } else {
                     trunk(&mut b, h * 0.55, h * 0.035, h * 0.022, sides, bark);
@@ -808,18 +837,14 @@ pub fn build(plants: &[Plant], table: &[Species], detail: Detail) -> chisel::Mes
             }
         }
         // Everything above was built at the origin; move it onto the plant.
-        // Tilt leans the whole individual off the slope so it is not a fence
-        // post driven into a hillside.
-        let (ts, tc) = pl.tilt_dir.sin_cos();
-        let (lean_s, lean_c) = pl.tilt.sin_cos();
+        // Tilt rotates the whole individual off the slope so normals and
+        // tangents follow the lean rather than shearing.
         for k in before..b.m.positions.len() {
-            let p = b.m.positions[k];
-            let leaned = [
-                p[0] + tc * p[1] * lean_s,
-                p[1] * lean_c,
-                p[2] + ts * p[1] * lean_s,
-            ];
+            let leaned = tip(b.m.positions[k], pl.tilt_dir, pl.tilt);
             b.m.positions[k] = [leaned[0] + o[0], leaned[1] + o[1], leaned[2] + o[2]];
+            b.m.normals[k] = tip(b.m.normals[k], pl.tilt_dir, pl.tilt);
+            let t = tip([b.m.tangents[k][0], b.m.tangents[k][1], b.m.tangents[k][2]], pl.tilt_dir, pl.tilt);
+            b.m.tangents[k] = [t[0], t[1], t[2], b.m.tangents[k][3]];
         }
     }
     b.m
