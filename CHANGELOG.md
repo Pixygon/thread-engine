@@ -4,9 +4,25 @@ All notable changes to **Thread Engine**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.14.0] — 2026-12-02
+## [0.15.0] — 2026-12-02
 
-_Added automated model critique, plus new carving modifiers (twist, taper, bevel, displacement) and sharper mesh detail._
+_Material previews get a major visual upgrade with physically based lighting, studio reflections, and refreshed surface presets._
+
+### Added
+- Added six new surface presets — verdigris, sandstone, celadon, velvet, obsidian, and mossy_ashlar — expanding the built-in material library for use on any model.
+
+### Improved
+- Rendered previews now use a physically based lighting pipeline with real studio HDR-style environment reflections, a clearcoat layer (for glazes, lacquer, and polished stone), and a cloth/velvet sheen lobe, giving materials like metal, glass, porcelain, and fabric a noticeably more realistic, photographic look.
+- Preview renders now include a soft ground contact shadow beneath models and correct linear-light (gamma-aware) shading and tone mapping, reducing blown-out highlights and washed-out colors.
+- Reworked the marble, granite, ashlar, terracotta, wood, metal, porcelain, linen, and leather material presets with richer color ramps, sharper relief, and more convincing grain/vein detail.
+- Procedural wood grain and marble/porcelain vein patterns now render with more natural, asymmetric ring and seam profiles instead of looking symmetric and synthetic.
+
+### Fixed
+- Texture blending between material layers now smoothly interpolates normal maps and ambient occlusion, removing visible seams and lighting discontinuities at transition edges.
+
+Codex impact: sys-chisel
+
+## [0.14.0] — 2026-12-02
 
 ### Added
 - Added an automated model critique tool that checks carved models for floating/disconnected parts, ground alignment, tipping stability, degenerate sliver triangles, and UV stretch — returning a quality score plus concrete, actionable suggestions for fixing issues.

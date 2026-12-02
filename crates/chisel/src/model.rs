@@ -70,12 +70,22 @@ pub fn build(model: &Model) -> Result<Built, String> {
             let m: &PartMaterial = &rp.material;
             let mut finish = m.finish.resolved();
             let crease_deg = finish.crease_angle.unwrap_or(crate::DEFAULT_CREASE_DEG);
+            let uv_scale = if (m.uv_scale - 0.5).abs() < 1e-6
+                && m.texture.is_none()
+                && !m.finish.preset.is_empty()
+            {
+                1.35
+            } else if m.uv_scale > 0.0 {
+                m.uv_scale
+            } else {
+                0.5
+            };
             let mesh = mesh_components(
                 &rp.shape,
                 MeshOptions {
                     resolution: m.resolution,
                     uv: UvMode::parse(&m.uv),
-                    uv_scale: if m.uv_scale > 0.0 { m.uv_scale } else { 0.5 },
+                    uv_scale,
                 },
                 crease_deg,
             );

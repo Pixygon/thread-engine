@@ -843,21 +843,10 @@ fn render_view(
 ) -> Vec<u8> {
     let mut color = vec![0f32; (w * h * 3) as usize];
     let mut depth = vec![f32::INFINITY; (w * h) as usize];
-
-    for y in 0..(if transparent { 0 } else { h }) {
-        let t = y as f32 / h as f32;
-        let g = 0.30 - 0.16 * t;
-        for x in 0..w {
-            let i = ((y * w + x) * 3) as usize;
-            let vign = {
-                let (dx, dy) = (x as f32 / w as f32 - 0.5, y as f32 / h as f32 - 0.5);
-                1.0 - 0.55 * (dx * dx + dy * dy)
-            };
-            color[i] = g * 0.95 * vign;
-            color[i + 1] = g * 1.0 * vign;
-            color[i + 2] = g * 1.12 * vign;
-        }
-    }
+    let (bmin, bmax) = built.bounds();
+    let ground_y = bmin[1];
+    let foot_r = (((bmax[0] - bmin[0]).powi(2) + (bmax[2] - bmin[2]).powi(2)).sqrt() * 0.55)
+        .max(radius * 0.35);
 
     let fwd = norm(sub(target, eye));
     let right = norm(cross(fwd, [0.0, 1.0, 0.0]));
@@ -867,9 +856,43 @@ fn render_view(
     let tan_half = (fov / 2.0).tan();
     let (near, far) = (radius * 0.05, radius * 12.0);
 
-    let key_dir = norm([0.55, 0.75, 0.38]);
-    let fill_dir = norm([-0.6, 0.25, -0.35]);
-    let rim_dir = norm([-0.25, 0.35, -0.9]);
+    // Linear HDR studio cyclorama backdrop + subtle ground contact shadow catcher.
+    for y in 0..(if transparent { 0 } else { h }) {
+        let t = y as f32 / h as f32;
+        let ndc_y = 1.0 - (t * 2.0);
+        let g = (0.31 - 0.15 * t).powf(2.2);
+        for x in 0..w {
+            let i = ((y * w + x) * 3) as usize;
+            let fx = x as f32 / w as f32;
+            let ndc_x = fx * 2.0 - 1.0;
+            let vign = {
+                let (dx, dy) = (fx - 0.5, t - 0.5);
+                (1.0 - 0.55 * (dx * dx + dy * dy)).max(0.25)
+            };
+            let mut shadow_mul = 1.0f32;
+            let ray = norm([
+                fwd[0] + right[0] * (ndc_x * tan_half * aspect) + up[0] * (ndc_y * tan_half),
+                fwd[1] + right[1] * (ndc_x * tan_half * aspect) + up[1] * (ndc_y * tan_half),
+                fwd[2] + right[2] * (ndc_x * tan_half * aspect) + up[2] * (ndc_y * tan_half),
+            ]);
+            if ray[1] < -0.02 && eye[1] > ground_y {
+                let thit = (ground_y - eye[1]) / ray[1];
+                if thit > 0.0 && thit < far {
+                    let hx = eye[0] + ray[0] * thit - target[0];
+                    let hz = eye[2] + ray[2] * thit - target[2];
+                    let d2 = (hx * hx + hz * hz) / (foot_r * foot_r).max(1e-5);
+                    shadow_mul = 1.0 - 0.42 * (-d2 * 1.15).exp();
+                }
+            }
+            color[i] = g * 0.92 * vign * shadow_mul;
+            color[i + 1] = g * 0.98 * vign * shadow_mul;
+            color[i + 2] = g * 1.16 * vign * shadow_mul;
+        }
+    }
+
+    let key_dir = norm([0.55, 0.74, 0.38]);
+    let fill_dir = norm([-0.64, 0.28, 0.34]);
+    let rim_dir = norm([-0.26, 0.42, -0.87]);
 
     for part in &built.parts {
         let m = &part.mesh;
@@ -981,8 +1004,13 @@ fn render_view(
                         [c[0], c[1], c[2]]
                     });
 
+                    let c_lin = [
+                        part.color[0].max(0.0).powf(2.2),
+                        part.color[1].max(0.0).powf(2.2),
+                        part.color[2].max(0.0).powf(2.2),
+                    ];
                     let (mut albedo, mut rough, mut metal, mut occl, mut normal) = (
-                        [part.color[0], part.color[1], part.color[2]],
+                        c_lin,
                         part.finish.roughness.unwrap_or(0.85).clamp(0.04, 1.0),
                         part.finish.metallic.unwrap_or(0.0).clamp(0.0, 1.0),
                         1.0f32,
@@ -994,14 +1022,22 @@ fn render_view(
                         }
                         let a = sample(&b.albedo, b.size, uv);
                         albedo = [
-                            a[0] * part.color[0] * vcol[0],
-                            a[1] * part.color[1] * vcol[1],
-                            a[2] * part.color[2] * vcol[2],
+                            a[0].max(0.0).powf(2.2) * c_lin[0] * vcol[0],
+                            a[1].max(0.0).powf(2.2) * c_lin[1] * vcol[1],
+                            a[2].max(0.0).powf(2.2) * c_lin[2] * vcol[2],
                         ];
                         let orm = sample(&b.orm, b.size, uv);
                         occl = orm[0];
-                        rough = (orm[1] * part.finish.roughness.unwrap_or(1.0)).clamp(0.04, 1.0);
-                        metal = (orm[2] * part.finish.metallic.unwrap_or(1.0)).clamp(0.0, 1.0);
+                        rough = part
+                            .finish
+                            .roughness
+                            .map(|r| (0.55 * orm[1] + 0.45 * r).clamp(0.04, 1.0))
+                            .unwrap_or_else(|| orm[1].clamp(0.04, 1.0));
+                        metal = part
+                            .finish
+                            .metallic
+                            .unwrap_or(orm[2])
+                            .clamp(0.0, 1.0);
                         // Perspective-correct barycentrically interpolated tangent across the triangle!
                         let tn = sample(&b.normal, b.size, uv);
                         let tsn = [tn[0] * 2.0 - 1.0, tn[1] * 2.0 - 1.0, tn[2] * 2.0 - 1.0];
@@ -1035,34 +1071,109 @@ fn render_view(
                     }
 
                     let vdir = norm(sub(eye, world_point(m, idx, pw)));
+                    let ndv = dot(normal, vdir).max(1e-3);
+                    let f0 = [
+                        0.04 * (1.0 - metal) + albedo[0] * metal,
+                        0.04 * (1.0 - metal) + albedo[1] * metal,
+                        0.04 * (1.0 - metal) + albedo[2] * metal,
+                    ];
+                    let alpha = (rough * rough).max(0.002);
+                    let cc = part.finish.clearcoat.unwrap_or(0.0).clamp(0.0, 1.0);
+                    let cc_rough = part
+                        .finish
+                        .clearcoat_roughness
+                        .unwrap_or(0.08)
+                        .clamp(0.03, 1.0);
+                    let cc_alpha = (cc_rough * cc_rough).max(0.001);
+                    let ndv_geo = dot(n_geo, vdir).max(1e-3);
+
                     let mut lit = [0f32; 3];
                     for (dir, tint, energy) in [
-                        (key_dir, [1.0, 0.96, 0.90], 0.95f32),
-                        (fill_dir, [0.72, 0.80, 1.0], 0.28),
-                        (rim_dir, [0.9, 0.92, 1.0], 0.30),
+                        (key_dir, [1.0, 0.96, 0.90], 2.55f32),
+                        (fill_dir, [0.70, 0.82, 1.0], 0.85),
+                        (rim_dir, [0.92, 0.95, 1.0], 1.15),
                     ] {
                         let ndl = dot(normal, dir).max(0.0);
-                        if ndl <= 0.0 {
-                            continue;
+                        if ndl > 0.0 {
+                            let half = norm([dir[0] + vdir[0], dir[1] + vdir[1], dir[2] + vdir[2]]);
+                            let ndh = dot(normal, half).max(0.0);
+                            let vdh = dot(vdir, half).max(0.0);
+                            let d = d_ggx(ndh, alpha);
+                            let vis = vis_smith_ggx(ndv, ndl, alpha);
+                            let fres = f_schlick(vdh, f0);
+                            for c in 0..3 {
+                                let kd = (1.0 - fres[c]) * (1.0 - metal);
+                                let diff = kd * albedo[c] * std::f32::consts::FRAC_1_PI;
+                                let spec = d * vis * fres[c];
+                                lit[c] += ndl * energy * tint[c] * (diff + spec);
+                            }
                         }
-                        let half = norm([dir[0] + vdir[0], dir[1] + vdir[1], dir[2] + vdir[2]]);
-                        let ndh = dot(normal, half).max(0.0);
-                        let shine = (2.0 / (rough * rough).max(1e-3) - 2.0).clamp(2.0, 2048.0);
-                        let spec = ndh.powf(shine) * (1.0 - rough) * energy;
-                        let kd = 1.0 - metal;
-                        for c in 0..3 {
-                            let spec_tint = metal * albedo[c] + (1.0 - metal) * 1.0;
-                            lit[c] += ndl * energy * tint[c] * (albedo[c] * kd * 0.85)
-                                + spec * spec_tint * tint[c] * 0.6;
+                        if cc > 0.01 {
+                            let ndl_c = dot(n_geo, dir).max(0.0);
+                            if ndl_c > 0.0 {
+                                let half =
+                                    norm([dir[0] + vdir[0], dir[1] + vdir[1], dir[2] + vdir[2]]);
+                                let ndh_c = dot(n_geo, half).max(0.0);
+                                let vdh_c = dot(vdir, half).max(0.0);
+                                let fc = 0.04 + 0.96 * (1.0 - vdh_c).powi(5);
+                                let spec_c =
+                                    cc * d_ggx(ndh_c, cc_alpha) * vis_smith_ggx(ndv_geo, ndl_c, cc_alpha) * fc;
+                                for c in 0..3 {
+                                    lit[c] = lit[c] * (1.0 - cc * fc * 0.5)
+                                        + ndl_c * energy * tint[c] * spec_c;
+                                }
+                            }
                         }
                     }
-                    let sky = (normal[1] * 0.5 + 0.5).clamp(0.0, 1.0);
+
+                    // Procedural Studio HDR Environment IBL (diffuse irradiance + split-sum GGX reflection).
+                    let refl = reflect_vec(scale(vdir, -1.0), normal);
+                    let env_spec = sample_studio_ibl(refl, rough);
+                    let brdf = env_brdf_approx(f0, rough, ndv);
+                    let spec_ao = ((ndv + occl).powf(alpha) - 1.0 + occl).clamp(0.16, 1.0);
+                    let env_diff = sample_studio_diffuse(normal);
+                    let f_view = f_schlick_roughness(ndv, f0, rough);
                     for c in 0..3 {
-                        let amb = [0.13, 0.15, 0.20][c] * sky + [0.07, 0.06, 0.05][c] * (1.0 - sky);
-                        lit[c] += albedo[c] * amb * occl * (1.0 - metal * 0.7);
-                        lit[c] *= 0.35 + 0.65 * occl;
-                        lit[c] += albedo[c] * part.emissive;
+                        let kd_ibl = (1.0 - f_view[c]) * (1.0 - metal);
+                        lit[c] += kd_ibl * albedo[c] * env_diff[c] * occl;
+                        lit[c] += env_spec[c] * brdf[c] * spec_ao;
                     }
+
+                    // Clearcoat studio environment reflection (porcelain glaze, marble polish, lacquer).
+                    if cc > 0.01 {
+                        let refl_cc = reflect_vec(scale(vdir, -1.0), n_geo);
+                        let env_cc = sample_studio_ibl(refl_cc, cc_rough);
+                        let fc_v = 0.04 + 0.96 * (1.0 - ndv_geo).powi(5);
+                        for c in 0..3 {
+                            lit[c] = lit[c] * (1.0 - cc * fc_v * 0.65)
+                                + cc * fc_v * env_cc[c] * spec_ao;
+                        }
+                    }
+
+                    // Cloth / velvet / leather sheen lobe at grazing folds.
+                    let sheen = part.finish.sheen.unwrap_or(0.0).clamp(0.0, 1.0);
+                    if sheen > 0.01 {
+                        let s_rough = part
+                            .finish
+                            .sheen_roughness
+                            .unwrap_or(0.55)
+                            .clamp(0.08, 1.0);
+                        let exp = 1.8 + (1.0 - s_rough) * 3.2;
+                        let graze = (1.0 - ndv).clamp(0.0, 1.0).powf(exp);
+                        let s_light = 0.45 + 0.55 * dot(normal, key_dir).max(0.0);
+                        for c in 0..3 {
+                            let s_tint = albedo[c] * 0.65 + 0.35;
+                            lit[c] += sheen * graze * s_light * s_tint * (0.45 + 0.55 * occl);
+                        }
+                    }
+
+                    let core_glow = part.emissive * (0.18 + 0.95 * ndv * ndv * ndv);
+                    for c in 0..3 {
+                        lit[c] *= 0.42 + 0.58 * occl;
+                        lit[c] += albedo[c] * core_glow
+                            + part.emissive * 0.22 * (ndv.powi(6)) * (0.5 + 0.5 * albedo[c]);
+                    }
+
                     let trans = part
                         .finish
                         .transmission
@@ -1071,28 +1182,32 @@ fn render_view(
                         .clamp(0.0, 0.95);
                     let ci = di * 3;
                     if trans > 0.02 {
-                        // Glass / water: Beer-Lambert absorption over the already-shaded seabed/interior
-                        // plus Fresnel sky/key specular reflection.
-                        let att = part
-                            .finish
-                            .attenuation_color
-                            .unwrap_or([albedo[0] * 0.55, albedo[1] * 0.80, albedo[2] * 0.88]);
-                        let ndv = dot(normal, vdir).abs().clamp(0.0, 1.0);
-                        let fresnel = 0.05 + 0.95 * (1.0 - ndv).powi(4);
-                        let opacity = ((1.0 - trans) + fresnel * 0.65).clamp(0.14, 0.92);
+                        // Glass / water / obsidian: Beer-Lambert absorption over linear HDR background
+                        // plus Fresnel studio reflection.
+                        let att = part.finish.attenuation_color.map(|ac| {
+                            [
+                                ac[0].max(0.0).powf(2.2),
+                                ac[1].max(0.0).powf(2.2),
+                                ac[2].max(0.0).powf(2.2),
+                            ]
+                        }).unwrap_or([
+                            (albedo[0] * 0.65 + 0.06).min(1.0),
+                            (albedo[1] * 0.85 + 0.06).min(1.0),
+                            (albedo[2] * 0.92 + 0.06).min(1.0),
+                        ]);
+                        let fresnel = 0.06 + 0.94 * (1.0 - ndv).powi(4);
+                        let opacity = ((1.0 - trans) + fresnel * 0.72).clamp(0.14, 0.96);
                         for c in 0..3 {
-                            let bg_lin = color[ci + c].max(0.0).powf(2.2);
-                            let tinted_bg = bg_lin * (att[c] * 0.82 + 0.18 * (1.0 - trans));
+                            let bg_lin = color[ci + c].max(0.0);
+                            let tinted_bg = bg_lin * (att[c] * 0.84 + 0.16 * (1.0 - trans));
                             let surf_v = lit[c].max(0.0);
-                            let combined = tinted_bg * (1.0 - opacity) + surf_v * opacity;
-                            color[ci + c] = (combined / (1.0 + combined)).powf(1.0 / 2.2);
+                            color[ci + c] = tinted_bg * (1.0 - opacity) + surf_v * opacity;
                         }
                         depth[di] = z;
                     } else {
                         depth[di] = z;
                         for c in 0..3 {
-                            let v = lit[c].max(0.0);
-                            color[ci + c] = (v / (1.0 + v)).powf(1.0 / 2.2);
+                            color[ci + c] = lit[c].max(0.0);
                         }
                     }
                 }
@@ -1110,10 +1225,119 @@ fn render_view(
     }
     for i in 0..(w * h) as usize {
         for c in 0..3 {
-            rgba[i * 4 + c] = (color[i * 3 + c].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let srgb = aces_tonemap(color[i * 3 + c].max(0.0)).powf(1.0 / 2.2);
+            rgba[i * 4 + c] = (srgb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
     }
     rgba
+}
+
+fn d_ggx(ndh: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    a2 / (std::f32::consts::PI * denom * denom).max(1e-7)
+}
+
+fn vis_smith_ggx(ndv: f32, ndl: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let gv = ndl * (ndv * ndv * (1.0 - a2) + a2).sqrt();
+    let gl = ndv * (ndl * ndl * (1.0 - a2) + a2).sqrt();
+    0.5 / (gv + gl).max(1e-6)
+}
+
+fn f_schlick(vdh: f32, f0: [f32; 3]) -> [f32; 3] {
+    let p = (1.0 - vdh).clamp(0.0, 1.0).powi(5);
+    [
+        f0[0] + (1.0 - f0[0]) * p,
+        f0[1] + (1.0 - f0[1]) * p,
+        f0[2] + (1.0 - f0[2]) * p,
+    ]
+}
+
+fn f_schlick_roughness(ndv: f32, f0: [f32; 3], rough: f32) -> [f32; 3] {
+    let p = (1.0 - ndv).clamp(0.0, 1.0).powi(5);
+    let gloss = 1.0 - rough;
+    [
+        f0[0] + (gloss.max(f0[0]) - f0[0]) * p,
+        f0[1] + (gloss.max(f0[1]) - f0[1]) * p,
+        f0[2] + (gloss.max(f0[2]) - f0[2]) * p,
+    ]
+}
+
+fn env_brdf_approx(f0: [f32; 3], rough: f32, ndv: f32) -> [f32; 3] {
+    let c0 = [-1.0f32, -0.0275, -0.572, 0.022];
+    let c1 = [1.0f32, 0.0425, 1.04, -0.04];
+    let r = [
+        rough * c0[0] + c1[0],
+        rough * c0[1] + c1[1],
+        rough * c0[2] + c1[2],
+        rough * c0[3] + c1[3],
+    ];
+    let a004 = (r[0] * r[0]).min((-9.28 * ndv).exp2()) * r[0] + r[1];
+    let scale_b = (-1.04 * a004 + r[2]).max(0.0);
+    let bias_b = (1.04 * a004 + r[3]).max(0.0);
+    [
+        f0[0] * scale_b + bias_b,
+        f0[1] * scale_b + bias_b,
+        f0[2] * scale_b + bias_b,
+    ]
+}
+
+fn reflect_vec(i: [f32; 3], n: [f32; 3]) -> [f32; 3] {
+    let d = 2.0 * dot(i, n);
+    [i[0] - n[0] * d, i[1] - n[1] * d, i[2] - n[2] * d]
+}
+
+/// Procedural photography studio HDR environment reflection blurred by `roughness`.
+fn sample_studio_ibl(dir: [f32; 3], rough: f32) -> [f32; 3] {
+    let y = dir[1].clamp(-1.0, 1.0);
+    let blur = rough * rough;
+    let sky = (y * 0.5 + 0.5).clamp(0.0, 1.0);
+    let mut env = [
+        0.07 * (1.0 - sky) + 0.22 * sky,
+        0.06 * (1.0 - sky) + 0.28 * sky,
+        0.05 * (1.0 - sky) + 0.40 * sky,
+    ];
+    // Studio horizon band + dark ground-horizon contrast crease (crucial for metallic & glass read).
+    let h_sharp = 26.0 * (1.0 - blur) + 2.2 * blur;
+    let horizon = (-((y - 0.08) * (y - 0.08)) * h_sharp).exp();
+    let crease = 1.0 - 0.55 * (-((y + 0.11) * (y + 0.11)) * (18.0 * (1.0 - blur) + 1.5)).exp();
+    for c in 0..3 {
+        env[c] = env[c] * crease + [0.68, 0.72, 0.80][c] * horizon * (0.85 - 0.40 * blur);
+    }
+    // Three softbox area panels with roughness-controlled lobe width.
+    let exp_k = (42.0 * (1.0 - rough).powi(3) + 2.2).max(1.8);
+    let norm_k = 0.28 + 0.72 * (1.0 - rough);
+    for (box_dir, rad) in [
+        ([0.486, 0.785, 0.384], [2.90, 2.65, 2.30]),
+        ([-0.680, 0.340, 0.650], [1.35, 1.62, 2.15]),
+        ([-0.220, 0.620, -0.753], [1.65, 1.72, 1.95]),
+    ] {
+        let l = dot(dir, box_dir).max(0.0).powf(exp_k) * norm_k;
+        env[0] += rad[0] * l;
+        env[1] += rad[1] * l;
+        env[2] += rad[2] * l;
+    }
+    env
+}
+
+fn sample_studio_diffuse(n: [f32; 3]) -> [f32; 3] {
+    let sky = (n[1] * 0.5 + 0.5).clamp(0.0, 1.0);
+    let side = (n[0] * 0.35 + n[2] * 0.35).clamp(-0.35, 0.35);
+    [
+        0.10 * (1.0 - sky) + 0.24 * sky + 0.06 * side.max(0.0),
+        0.09 * (1.0 - sky) + 0.27 * sky + 0.05 * side.max(0.0),
+        0.08 * (1.0 - sky) + 0.34 * sky + 0.05 * (-side).max(0.0),
+    ]
+}
+
+fn aces_tonemap(x: f32) -> f32 {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    ((x * (a * x + b)) / (x * (c * x + d) + e)).clamp(0.0, 1.0)
 }
 
 fn world_point(m: &crate::MeshData, idx: [usize; 3], pw: [f32; 3]) -> [f32; 3] {

@@ -62,19 +62,40 @@ pub fn bake(t: &TextureRecipe) -> Baked {
                 amp *= 0.5;
                 freq *= 2.0;
             }
-            let blend = smoothstep((0.5 - t.mix) - 0.15, (0.5 - t.mix) + 0.15, m + 0.5);
+            let thresh = (1.0 - t.mix).clamp(0.0, 1.0);
+            let blend = smoothstep(thresh - 0.12, thresh + 0.12, m + 0.5);
+            let edge_ridge = 4.0 * blend * (1.0 - blend);
             let i = (y * size + x) * 4;
-            for (dst, src) in [
-                (&mut out.albedo, &top.albedo),
-                (&mut out.orm, &top.orm),
-                (&mut out.normal, &top.normal),
-            ] {
-                for c in 0..4 {
-                    let a = dst[i + c] as f32;
-                    let b = src[i + c] as f32;
-                    dst[i + c] = (a + (b - a) * blend) as u8;
+            for c in 0..4 {
+                let a = out.albedo[i + c] as f32;
+                let b = top.albedo[i + c] as f32;
+                out.albedo[i + c] = (a + (b - a) * blend).clamp(0.0, 255.0) as u8;
+                let oa = out.orm[i + c] as f32;
+                let ob = top.orm[i + c] as f32;
+                let mut ov = oa + (ob - oa) * blend;
+                if c == 0 {
+                    ov *= 1.0 - 0.22 * edge_ridge;
                 }
+                out.orm[i + c] = ov.clamp(0.0, 255.0) as u8;
             }
+            let na = [
+                out.normal[i] as f32 / 127.5 - 1.0,
+                out.normal[i + 1] as f32 / 127.5 - 1.0,
+                out.normal[i + 2] as f32 / 127.5 - 1.0,
+            ];
+            let nb = [
+                top.normal[i] as f32 / 127.5 - 1.0,
+                top.normal[i + 1] as f32 / 127.5 - 1.0,
+                top.normal[i + 2] as f32 / 127.5 - 1.0,
+            ];
+            let nx = na[0] + (nb[0] - na[0]) * blend;
+            let ny = na[1] + (nb[1] - na[1]) * blend;
+            let nz = (na[2] + (nb[2] - na[2]) * blend).max(0.05);
+            let nlen = (nx * nx + ny * ny + nz * nz).sqrt();
+            out.normal[i] = (((nx / nlen) * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            out.normal[i + 1] = (((ny / nlen) * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            out.normal[i + 2] = (((nz / nlen) * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            out.normal[i + 3] = 255;
         }
     }
     out
@@ -167,7 +188,9 @@ fn bake_single(t: &TextureRecipe) -> Baked {
     }
 
     // 3×3 wrapped Sobel operator on the combined macro+meso+micro height field.
-    let slope_scale = (t.height * size as f32 / 64.0) * 0.25;
+    // `gx` scales as `1 / size`, so multiplying by `size / 64.0 * 1.35` produces
+    // resolution-independent tactile normal slopes (~25°–55° at t.height = 0.25..0.6).
+    let slope_scale = (t.height * size as f32 / 64.0) * 1.35;
     for y in 0..size {
         for x in 0..size {
             let at = |dx: isize, dy: isize| {
@@ -350,16 +373,18 @@ fn eval_sample(t: &TextureRecipe, u: f32, v: f32) -> TexSample {
         }
         "wood" => {
             // Anisotropic plank grain: rings warped by periodic gradient noise + fine vessel pores.
-            let warp = grad_noise2(u, v, period, period, t.seed) * 1.8
+            let warp = grad_noise2(u, v, period, period, t.seed) * 1.85
                 + grad_noise2(
                     u * 2.0,
                     v,
                     period * 2,
                     period,
                     t.seed.wrapping_add(0x51),
-                ) * 0.45;
+                ) * 0.48;
             let ring_phase = ((u + warp) * 2.0).fract().abs();
-            let ring = 1.0 - (ring_phase * 2.0 - 1.0).abs();
+            // Asymmetric earlywood/latewood ring profile (wide warm earlywood, crisp dark latewood band).
+            let raw_ring = 1.0 - (ring_phase * 2.0 - 1.0).abs();
+            let ring = raw_ring.powf(0.62);
             // High-frequency anisotropic wood fibers stretched 8:1 along v.
             let fibers = grad_noise2(
                 u * 12.0,
@@ -368,10 +393,10 @@ fn eval_sample(t: &TextureRecipe, u: f32, v: f32) -> TexSample {
                 period * 2,
                 t.seed.wrapping_add(0x99),
             );
-            let pores = (-fibers * 2.2).clamp(0.0, 1.0);
-            let val = (0.24 + 0.72 * ring + 0.12 * fibers - 0.14 * pores).clamp(0.0, 1.0);
-            let height = (0.55 + 0.30 * ring + 0.18 * fibers - 0.25 * pores).clamp(0.0, 1.0);
-            let crevice = (0.25 * (1.0 - ring) + 0.75 * pores).clamp(0.0, 1.0);
+            let pores = (-fibers * 2.5).clamp(0.0, 1.0);
+            let val = (0.08 + 0.86 * ring + 0.15 * fibers - 0.22 * pores).clamp(0.0, 1.0);
+            let height = (0.48 + 0.36 * ring + 0.20 * fibers - 0.32 * pores).clamp(0.0, 1.0);
+            let crevice = (0.35 * (1.0 - ring) + 0.75 * pores).clamp(0.0, 1.0);
             TexSample {
                 albedo_t: val,
                 height,
@@ -380,24 +405,39 @@ fn eval_sample(t: &TextureRecipe, u: f32, v: f32) -> TexSample {
         }
         "veins" => {
             let mut turb = 0.0;
+            let mut turb2 = 0.0;
             let mut amp = 0.5;
             let mut freq = 1.0;
             for o in 0..octaves.min(6) {
                 let p = period * (1 << o);
                 turb += amp
                     * grad_noise2(u * freq, v * freq, p, p, t.seed.wrapping_add(o)).abs();
+                turb2 += amp
+                    * grad_noise2(
+                        u * freq,
+                        v * freq,
+                        p,
+                        p,
+                        t.seed.wrapping_add(53 + o),
+                    )
+                    .abs();
                 amp *= 0.5;
                 freq *= 2.0;
             }
-            let wave = ((u + v * 0.5) * std::f32::consts::TAU / period.max(1) as f32
-                + turb * 7.5)
+            let p_f = period.max(1) as f32;
+            let wave1 = ((u * 2.0 + v) * std::f32::consts::TAU / p_f + turb * 8.2)
                 .sin()
                 .abs();
-            let seam = (1.0 - wave).powf(3.0);
-            let cloud = grad_noise2(u, v, period, period, t.seed.wrapping_add(33)) * 0.15;
-            let val = (0.92 - seam * 0.78 + cloud).clamp(0.0, 1.0);
-            let height = (0.85 - seam * 0.35 + cloud * 0.5).clamp(0.0, 1.0);
-            let crevice = (seam * 0.85).clamp(0.0, 1.0);
+            let wave2 = ((u - v * 2.0) * std::f32::consts::TAU / p_f + turb2 * 9.5)
+                .sin()
+                .abs();
+            let seam1 = (1.0 - wave1).powf(5.0);
+            let seam2 = (1.0 - wave2).powf(8.0);
+            let seam = seam1.max(seam2 * 0.72);
+            let cloud = grad_noise2(u * 2.0, v * 2.0, period * 2, period * 2, t.seed.wrapping_add(33)) * 0.18;
+            let val = (0.94 - seam * 0.92 - seam1 * 0.12 + cloud).clamp(0.0, 1.0);
+            let height = (0.86 - seam * 0.42 + cloud * 0.45).clamp(0.0, 1.0);
+            let crevice = (seam * 0.92).clamp(0.0, 1.0);
             TexSample {
                 albedo_t: val,
                 height,
