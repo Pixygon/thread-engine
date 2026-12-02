@@ -383,6 +383,14 @@ pub struct MeshRef {
     /// that predate shapes simply skip the prefab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<shape::Shape>,
+    /// A complete multi-part Chisel model (see [`model::Model`]), meshed and
+    /// baked with all per-part PBR materials locally at load time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<model::Model>,
+    /// A botanical Grove L-system planting (`grove::Planting` JSON), grown
+    /// locally into trunk + foliage parts at load time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grove: Option<serde_json::Value>,
     /// Sampling resolution for `shape` meshing (grid cells per axis; default
     /// 40, clamped by the mesher).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1021,6 +1029,8 @@ impl WorldManifest {
                 p.mesh.asset.is_some(),
                 p.mesh.builtin.is_some(),
                 p.mesh.shape.is_some(),
+                p.mesh.model.is_some(),
+                p.mesh.grove.is_some(),
             ];
             match sources.iter().filter(|s| **s).count() {
                 0 => errs.push(format!(
@@ -1036,6 +1046,11 @@ impl WorldManifest {
                     if let Some(shape) = &p.mesh.shape {
                         if let Err(e) = shape.validate() {
                             errs.push(format!("prefab {} shape: {e}", p.id));
+                        }
+                    }
+                    if let Some(mdl) = &p.mesh.model {
+                        if let Err(e) = mdl.validate() {
+                            errs.push(format!("prefab {} model: {e}", p.id));
                         }
                     }
                 }

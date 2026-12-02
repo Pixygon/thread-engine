@@ -132,10 +132,8 @@ fn palette_prefab(entry: &PaletteEntry) -> Prefab {
     Prefab {
         id: entry.id,
         mesh: MeshRef {
-            asset: None,
             builtin: Some(builtin.to_string()),
-            shape: None,
-            resolution: None,
+            ..Default::default()
         },
         material: Some(MaterialRef {
             base_color,
@@ -167,10 +165,8 @@ fn estate_prefabs() -> Vec<Prefab> {
     let pf = |id, builtin: &str, base_color, metallic, roughness| Prefab {
         id,
         mesh: MeshRef {
-            asset: None,
             builtin: Some(builtin.to_string()),
-            shape: None,
-            resolution: None,
+            ..Default::default()
         },
         material: Some(MaterialRef {
             base_color,
@@ -470,10 +466,8 @@ fn starter_world() -> WorldManifest {
     let mut prefabs = vec![Prefab {
         id: floor_id,
         mesh: MeshRef {
-            asset: None,
             builtin: Some("plane".to_string()),
-            shape: None,
-            resolution: None,
+            ..Default::default()
         },
         material: Some(MaterialRef {
             base_color: [0.16, 0.13, 0.11, 1.0],

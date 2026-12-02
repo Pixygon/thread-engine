@@ -4,9 +4,26 @@ All notable changes to **Thread Engine**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.15.0] — 2026-12-02
+## [0.16.0] — 2026-12-02
 
-_Material previews get a major visual upgrade with physically based lighting, studio reflections, and refreshed surface presets._
+_Chisel previews and materials get a visual upgrade, with softer, more natural surfaces and cleaner texture mapping._
+
+### Added
+- The world manifest format now accepts a multi-part Chisel model or a Grove planting as a prefab's mesh source, and checks embedded models during validation.
+
+### Changed
+- Built-in material finishes, including stone, wood, metals, fabrics, leather and ceramics, have been retuned with gentler relief and shading, and many have updated colours, roughness or pattern scale. Existing models that use them will look different.
+
+### Improved
+- Model previews now have ambient occlusion for better contact shading, a soft glow around bright areas and slightly brighter exposure. Previews with opaque backgrounds are also gently sharpened to keep surface grain crisp.
+- Wood, veined, layered stone, woven and brushed-metal textures have reworked patterns with finer detail, and surface relief from textures is much less embossed.
+
+### Fixed
+- Cylindrical and spherical texture mapping now uses consistent whole-number wraps across a shape to avoid mismatched bands and back seams. Flat caps and steps are mapped flat instead of forming bullseye patterns.
+
+Codex impact: none
+
+## [0.15.0] — 2026-12-02
 
 ### Added
 - Added six new surface presets — verdigris, sandstone, celadon, velvet, obsidian, and mossy_ashlar — expanding the built-in material library for use on any model.

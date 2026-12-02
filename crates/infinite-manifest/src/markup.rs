@@ -1504,10 +1504,8 @@ impl LookRegistry {
         }
         let mesh_ref = if BUILTINS.contains(&look.mesh.as_str()) {
             MeshRef {
-                asset: None,
                 builtin: Some(look.mesh.clone()),
-                shape: None,
-                resolution: None,
+                ..Default::default()
             }
         } else if let Some(name) = look.mesh.strip_prefix("shape:") {
             // A carved shape: the recipe rides in the prefab itself. The name
@@ -1518,10 +1516,9 @@ impl LookRegistry {
                 .cloned()
                 .expect("shape checked at usage site");
             MeshRef {
-                asset: None,
-                builtin: None,
                 shape: Some(tree),
                 resolution,
+                ..Default::default()
             }
         } else {
             // Dedup the asset URL across looks that share the mesh but differ in colour.
@@ -1541,9 +1538,7 @@ impl LookRegistry {
             };
             MeshRef {
                 asset: Some(asset_id),
-                builtin: None,
-                shape: None,
-                resolution: None,
+                ..Default::default()
             }
         };
         let material = (!look.is_plain()).then(|| MaterialRef {

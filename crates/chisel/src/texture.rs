@@ -188,9 +188,9 @@ fn bake_single(t: &TextureRecipe) -> Baked {
     }
 
     // 3×3 wrapped Sobel operator on the combined macro+meso+micro height field.
-    // `gx` scales as `1 / size`, so multiplying by `size / 64.0 * 1.35` produces
-    // resolution-independent tactile normal slopes (~25°–55° at t.height = 0.25..0.6).
-    let slope_scale = (t.height * size as f32 / 64.0) * 1.35;
+    // `gx` scales as `1 / size`, so multiplying by `size / 64.0 * 0.42` produces
+    // resolution-independent natural normal slopes without plastic over-embossing.
+    let slope_scale = (t.height * size as f32 / 64.0) * 0.42;
     for y in 0..size {
         for x in 0..size {
             let at = |dx: isize, dy: isize| {
@@ -372,31 +372,41 @@ fn eval_sample(t: &TextureRecipe, u: f32, v: f32) -> TexSample {
             }
         }
         "wood" => {
-            // Anisotropic plank grain: rings warped by periodic gradient noise + fine vessel pores.
-            let warp = grad_noise2(u, v, period, period, t.seed) * 1.85
+            // Natural architectural timber: subtle cathedral grain running along v + fine vessel pores.
+            let warp = grad_noise2(u, v, period, period, t.seed) * 0.34
                 + grad_noise2(
                     u * 2.0,
                     v,
                     period * 2,
                     period,
                     t.seed.wrapping_add(0x51),
-                ) * 0.48;
-            let ring_phase = ((u + warp) * 2.0).fract().abs();
-            // Asymmetric earlywood/latewood ring profile (wide warm earlywood, crisp dark latewood band).
+                ) * 0.14;
+            let ring_phase = ((u * 2.5 + warp) * 2.0).fract().abs();
+            // Smooth earlywood transition with delicate dark latewood growth line.
             let raw_ring = 1.0 - (ring_phase * 2.0 - 1.0).abs();
-            let ring = raw_ring.powf(0.62);
-            // High-frequency anisotropic wood fibers stretched 8:1 along v.
+            let ring = smoothstep(0.06, 0.92, raw_ring.powf(0.75));
+            // Fine longitudinal wood fibers & open vessel pores stretched along v.
             let fibers = grad_noise2(
-                u * 12.0,
-                v * 2.0,
-                period * 12,
-                period * 2,
+                u * 16.0,
+                v * 3.0,
+                period * 16,
+                period * 3,
                 t.seed.wrapping_add(0x99),
             );
-            let pores = (-fibers * 2.5).clamp(0.0, 1.0);
-            let val = (0.08 + 0.86 * ring + 0.15 * fibers - 0.22 * pores).clamp(0.0, 1.0);
-            let height = (0.48 + 0.36 * ring + 0.20 * fibers - 0.32 * pores).clamp(0.0, 1.0);
-            let crevice = (0.35 * (1.0 - ring) + 0.75 * pores).clamp(0.0, 1.0);
+            let micro_ray = grad_noise2(
+                u * 32.0,
+                v * 6.0,
+                period * 32,
+                period * 6,
+                t.seed.wrapping_add(0xC3),
+            );
+            let pores = ((-fibers - 0.16) * 2.6).clamp(0.0, 1.0);
+            let plank_tone = grad_noise2(u, v, period, period, t.seed.wrapping_add(0x77)) * 0.12;
+            let val = (0.34 + 0.50 * ring + 0.12 * fibers + 0.06 * micro_ray + plank_tone - 0.16 * pores)
+                .clamp(0.0, 1.0);
+            let height = (0.52 + 0.16 * ring + 0.14 * fibers + 0.08 * micro_ray - 0.24 * pores)
+                .clamp(0.0, 1.0);
+            let crevice = (0.18 * (1.0 - ring) + 0.65 * pores).clamp(0.0, 1.0);
             TexSample {
                 albedo_t: val,
                 height,
@@ -404,40 +414,42 @@ fn eval_sample(t: &TextureRecipe, u: f32, v: f32) -> TexSample {
             }
         }
         "veins" => {
+            // Multi-scale stone/ceramic veining: soft subsurface clouding + crisp meandering mineral
+            // primary veins + delicate secondary breccia capillaries.
+            let mut wu = 0.0;
+            let mut wv = 0.0;
             let mut turb = 0.0;
             let mut turb2 = 0.0;
             let mut amp = 0.5;
             let mut freq = 1.0;
             for o in 0..octaves.min(6) {
                 let p = period * (1 << o);
-                turb += amp
-                    * grad_noise2(u * freq, v * freq, p, p, t.seed.wrapping_add(o)).abs();
-                turb2 += amp
-                    * grad_noise2(
-                        u * freq,
-                        v * freq,
-                        p,
-                        p,
-                        t.seed.wrapping_add(53 + o),
-                    )
-                    .abs();
+                let nx = grad_noise2(u * freq, v * freq, p, p, t.seed.wrapping_add(o));
+                let ny = grad_noise2(u * freq, v * freq, p, p, t.seed.wrapping_add(53 + o));
+                wu += amp * nx;
+                wv += amp * ny;
+                turb += amp * nx.abs();
+                turb2 += amp * ny.abs();
                 amp *= 0.5;
                 freq *= 2.0;
             }
             let p_f = period.max(1) as f32;
-            let wave1 = ((u * 2.0 + v) * std::f32::consts::TAU / p_f + turb * 8.2)
+            let du = u + wu * 0.65;
+            let dv = v + wv * 0.65;
+            let wave1 = ((du + dv * 0.5) * std::f32::consts::TAU / p_f + turb * 5.4)
                 .sin()
                 .abs();
-            let wave2 = ((u - v * 2.0) * std::f32::consts::TAU / p_f + turb2 * 9.5)
+            let wave2 = ((du * 2.0 - dv) * std::f32::consts::TAU / p_f + turb2 * 6.8)
                 .sin()
                 .abs();
-            let seam1 = (1.0 - wave1).powf(5.0);
-            let seam2 = (1.0 - wave2).powf(8.0);
-            let seam = seam1.max(seam2 * 0.72);
-            let cloud = grad_noise2(u * 2.0, v * 2.0, period * 2, period * 2, t.seed.wrapping_add(33)) * 0.18;
-            let val = (0.94 - seam * 0.92 - seam1 * 0.12 + cloud).clamp(0.0, 1.0);
-            let height = (0.86 - seam * 0.42 + cloud * 0.45).clamp(0.0, 1.0);
-            let crevice = (seam * 0.92).clamp(0.0, 1.0);
+            let primary = (1.0 - wave1).powf(11.0);
+            let halo = (1.0 - wave1).powf(3.2) * 0.24;
+            let capillary = (1.0 - wave2).powf(18.0) * 0.55;
+            let cloud = grad_noise2(u * 2.0, v * 2.0, period * 2, period * 2, t.seed.wrapping_add(33)) * 0.16;
+            let seam = (primary * 0.78 + halo + capillary * 0.48).clamp(0.0, 1.0);
+            let val = (0.88 - seam * 0.72 + cloud).clamp(0.0, 1.0);
+            let height = (0.82 - primary * 0.22 - capillary * 0.12 + cloud * 0.25).clamp(0.0, 1.0);
+            let crevice = (primary * 0.55 + capillary * 0.30).clamp(0.0, 1.0);
             TexSample {
                 albedo_t: val,
                 height,
@@ -445,9 +457,9 @@ fn eval_sample(t: &TextureRecipe, u: f32, v: f32) -> TexSample {
             }
         }
         "strata" => {
-            // Sedimentary rock beds: horizontal layers warped by multi-octave noise with shelf ledges.
+            // Fine-grained sedimentary stone: subtle cross-bedding + quartz/feldspar mineral speckle.
             let mut warp = 0.0;
-            let mut amp = 0.35;
+            let mut amp = 0.28;
             let mut freq = 1.0;
             for o in 0..octaves.min(5) {
                 let p = period * (1 << o);
@@ -455,22 +467,23 @@ fn eval_sample(t: &TextureRecipe, u: f32, v: f32) -> TexSample {
                 amp *= 0.5;
                 freq *= 2.0;
             }
-            let beds = (period * 2).max(2);
-            let y_bed = v * 2.0 + warp * 1.6;
-            let bed_idx = (y_bed.floor() as i64).rem_euclid(beds);
-            let bed_f = y_bed.fract();
-            let bed_tone = hash2(bed_idx, 13, t.seed);
-            let ledge = smoothstep(0.0, 0.16, bed_f) * (1.0 - 0.15 * smoothstep(0.84, 1.0, bed_f));
-            let grain = grad_noise2(
-                u * 4.0,
-                v * 2.0,
-                period * 4,
-                period * 2,
+            let y_bed = v * 2.0 + warp * 0.85;
+            let bed_wave = (y_bed * std::f32::consts::PI).sin() * 0.5 + 0.5;
+            let fine_beds = ((y_bed * 3.0 * std::f32::consts::PI).sin() * 0.5 + 0.5) * 0.22;
+            let sand_grain = grad_noise2(
+                u * 12.0,
+                v * 12.0,
+                period * 12,
+                period * 12,
                 t.seed.wrapping_add(71),
-            ) * 0.12;
-            let val = (0.28 + 0.56 * bed_tone + 0.16 * ledge + grain).clamp(0.0, 1.0);
-            let height = (ledge * (0.65 + 0.35 * bed_tone) + grain).clamp(0.0, 1.0);
-            let crevice = (1.0 - smoothstep(0.0, 0.18, bed_f.min(1.0 - bed_f))).clamp(0.0, 1.0);
+            ) * 0.16
+                + simplex_noise2(u * 6.0, v * 6.0, period * 6, t.seed.wrapping_add(113)) * 0.12;
+            let parting = (1.0 - (y_bed.fract() * 2.0 - 1.0).abs()).powf(8.0);
+            let val = (0.38 + 0.36 * bed_wave + fine_beds + sand_grain - 0.16 * parting)
+                .clamp(0.0, 1.0);
+            let height = (0.55 + 0.22 * bed_wave + sand_grain * 0.8 - 0.28 * parting)
+                .clamp(0.0, 1.0);
+            let crevice = (parting * 0.65 + (0.5 - sand_grain).max(0.0) * 0.20).clamp(0.0, 1.0);
             TexSample {
                 albedo_t: val,
                 height,
@@ -478,7 +491,7 @@ fn eval_sample(t: &TextureRecipe, u: f32, v: f32) -> TexSample {
             }
         }
         "weave" => {
-            // Over/under textile basket weave; double cell count guarantees even parity wrap.
+            // Fine textile weave with soft plush yarn profile and subtle nap variation.
             let cells = (period * 2).max(2);
             let su = u * 2.0;
             let sv = v * 2.0;
@@ -488,24 +501,30 @@ fn eval_sample(t: &TextureRecipe, u: f32, v: f32) -> TexSample {
             let fv = sv.fract();
             let warp_on_top = (iu + iv).rem_euclid(2) == 0;
             let (across, along) = if warp_on_top { (fu, fv) } else { (fv, fu) };
-            // Rounded thread profile across width + gentle undulation where it dives under.
             let edge_d = (across * 2.0 - 1.0).abs();
-            let thread_mask = 1.0 - smoothstep(0.72, 0.96, edge_d);
-            let crown = (1.0 - (edge_d / 0.85).min(1.0).powi(2)).sqrt();
+            let thread_mask = 1.0 - smoothstep(0.76, 0.98, edge_d);
+            let crown = (1.0 - (edge_d / 0.90).min(1.0).powi(2)).sqrt();
             let arch = (along * std::f32::consts::PI).sin();
+            let nap = grad_noise2(
+                u * 2.0,
+                v * 2.0,
+                period * 2,
+                period * 2,
+                t.seed.wrapping_add(41),
+            ) * 0.18;
             let twist = grad_noise2(
                 su * 4.0,
                 sv * 4.0,
                 cells * 4,
                 cells * 4,
                 t.seed.wrapping_add(if warp_on_top { 3 } else { 19 }),
-            ) * 0.10;
-            let yarn_tone = if warp_on_top { 0.56 } else { 0.44 };
-            let height = (thread_mask * (0.45 + 0.40 * crown + 0.15 * arch) + twist)
+            ) * 0.08;
+            let yarn_tone = if warp_on_top { 0.54 } else { 0.48 };
+            let height = (thread_mask * (0.52 + 0.30 * crown + 0.12 * arch) + twist)
                 .clamp(0.0, 1.0);
-            let val = (thread_mask * (yarn_tone + 0.32 * crown + twist) + (1.0 - thread_mask) * 0.12)
+            let val = (0.32 + thread_mask * (yarn_tone * 0.72 + 0.22 * crown + twist) + nap)
                 .clamp(0.0, 1.0);
-            let crevice = (1.0 - height).powf(1.2).clamp(0.0, 1.0);
+            let crevice = ((1.0 - thread_mask) * 0.55 + (1.0 - crown) * 0.20).clamp(0.0, 1.0);
             TexSample {
                 albedo_t: val,
                 height,
@@ -513,22 +532,22 @@ fn eval_sample(t: &TextureRecipe, u: f32, v: f32) -> TexSample {
             }
         }
         "brushed" => {
-            // Anisotropic machined/brushed metal: high-aspect striations along u.
-            let p_fast = (period * 16).max(16);
-            let g1 = grad_noise2(u, v * 16.0, period, p_fast, t.seed);
+            // Fine anisotropic burnished metal: micro-striations along u & v without coarse banding.
+            let p_fast = (period * 24).max(24);
+            let g1 = grad_noise2(u * 24.0, v * 2.0, p_fast, period * 2, t.seed);
             let g2 = grad_noise2(
                 u * 2.0,
-                v * 32.0,
+                v * 24.0,
                 period * 2,
-                p_fast * 2,
+                p_fast,
                 t.seed.wrapping_add(11),
             );
-            let macro_sheen = grad_noise2(u, v, period, period, t.seed.wrapping_add(29)) * 0.18;
-            let scratch = (0.5 + 0.65 * g1 + 0.40 * g2 + macro_sheen).clamp(0.0, 1.0);
-            let crevice = ((0.5 - scratch).max(0.0) * 1.4).clamp(0.0, 1.0);
+            let patina = simplex_noise2(u * 2.0, v * 2.0, period * 2, t.seed.wrapping_add(29)) * 0.22;
+            let scratch = (0.52 + 0.34 * g1 + 0.22 * g2 + patina).clamp(0.0, 1.0);
+            let crevice = ((0.48 - scratch).max(0.0) * 0.85).clamp(0.0, 1.0);
             TexSample {
                 albedo_t: scratch,
-                height: scratch,
+                height: (0.5 + 0.28 * g1 + 0.18 * g2).clamp(0.0, 1.0),
                 crevice,
             }
         }

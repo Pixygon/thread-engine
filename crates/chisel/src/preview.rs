@@ -129,6 +129,9 @@ fn tile(built: &Built, yaw_deg: f32, pitch_deg: f32, opts: PreviewOptions) -> Ve
             }
         }
     }
+    if !opts.transparent {
+        apply_cas_sharpen(&mut out, vw, vh, 0.22);
+    }
     out
 }
 
@@ -843,6 +846,7 @@ fn render_view(
 ) -> Vec<u8> {
     let mut color = vec![0f32; (w * h * 3) as usize];
     let mut depth = vec![f32::INFINITY; (w * h) as usize];
+    let mut view_n = vec![[0.0f32; 3]; (w * h) as usize];
     let (bmin, bmax) = built.bounds();
     let ground_y = bmin[1];
     let foot_r = (((bmax[0] - bmin[0]).powi(2) + (bmax[2] - bmin[2]).powi(2)).sqrt() * 0.55)
@@ -1204,8 +1208,18 @@ fn render_view(
                             color[ci + c] = tinted_bg * (1.0 - opacity) + surf_v * opacity;
                         }
                         depth[di] = z;
+                        view_n[di] = [
+                            dot(normal, right),
+                            dot(normal, up),
+                            -dot(normal, fwd),
+                        ];
                     } else {
                         depth[di] = z;
+                        view_n[di] = [
+                            dot(normal, right),
+                            dot(normal, up),
+                            -dot(normal, fwd),
+                        ];
                         for c in 0..3 {
                             color[ci + c] = lit[c].max(0.0);
                         }
@@ -1214,6 +1228,18 @@ fn render_view(
             }
         }
     }
+
+    post_process_hdr(
+        &mut color,
+        &depth,
+        &view_n,
+        radius,
+        tan_half,
+        aspect,
+        w,
+        h,
+        transparent,
+    );
 
     let mut rgba = vec![255u8; (w * h * 4) as usize];
     if transparent {
@@ -1225,11 +1251,282 @@ fn render_view(
     }
     for i in 0..(w * h) as usize {
         for c in 0..3 {
-            let srgb = aces_tonemap(color[i * 3 + c].max(0.0)).powf(1.0 / 2.2);
+            let exposed = color[i * 3 + c].max(0.0) * 1.06;
+            let srgb = aces_tonemap(exposed).powf(1.0 / 2.2);
             rgba[i * 4 + c] = (srgb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
     }
     rgba
+}
+
+/// Default linear-HDR post-processing pass:
+/// 1. 12-tap depth-bilateral Screen-Space Ambient Occlusion (SSAO) for contact grounding,
+/// 2. Dual-scale separable Gaussian HDR Bloom (tight core glow + wide atmospheric halo).
+#[allow(clippy::too_many_arguments)]
+fn post_process_hdr(
+    color: &mut [f32],
+    depth: &[f32],
+    view_n: &[[f32; 3]],
+    radius: f32,
+    tan_half: f32,
+    aspect: f32,
+    w: u32,
+    h: u32,
+    transparent: bool,
+) {
+    let npix = (w * h) as usize;
+    if npix == 0 {
+        return;
+    }
+
+    // 1. Screen-Space Ambient Occlusion (12-tap Golden-Angle spiral + 3x3 depth-bilateral smooth).
+    let world_ao_r = (radius * 0.28).max(0.02);
+    let max_r_px = (w.min(h) as f32 * 0.045).clamp(5.0, 42.0);
+    let view_pos = |px: u32, py: u32, z: f32| -> [f32; 3] {
+        let ndc_x = ((px as f32 + 0.5) / w as f32) * 2.0 - 1.0;
+        let ndc_y = 1.0 - ((py as f32 + 0.5) / h as f32) * 2.0;
+        [
+            ndc_x * z * tan_half * aspect,
+            ndc_y * z * tan_half,
+            -z,
+        ]
+    };
+
+    let mut raw_ao = vec![0.0f32; npix];
+    let golden = 2.399_963_1f32;
+    for py in 0..h {
+        for px in 0..w {
+            let idx = (py * w + px) as usize;
+            let z = depth[idx];
+            if !z.is_finite() {
+                continue;
+            }
+            let p = view_pos(px, py, z);
+            let n = view_n[idx];
+            let ign = (52.982_918
+                * (0.067_110_56 * px as f32 + 0.005_837_15 * py as f32).fract())
+            .fract()
+                * std::f32::consts::TAU;
+            let mut occ = 0.0f32;
+            for tap in 0..12u32 {
+                let frac = (tap as f32 + 0.5) / 12.0;
+                let r_px = max_r_px * frac.sqrt();
+                let ang = ign + tap as f32 * golden;
+                let sx = (px as f32 + r_px * ang.cos()).round() as i32;
+                let sy = (py as f32 + r_px * ang.sin()).round() as i32;
+                if sx < 0 || sy < 0 || sx >= w as i32 || sy >= h as i32 {
+                    continue;
+                }
+                let sz = depth[(sy as u32 * w + sx as u32) as usize];
+                if !sz.is_finite() {
+                    continue;
+                }
+                let q = view_pos(sx as u32, sy as u32, sz);
+                let diff = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+                let dist = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
+                if dist > 1e-4 && dist < world_ao_r {
+                    let dir = [diff[0] / dist, diff[1] / dist, diff[2] / dist];
+                    let ndot = n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2];
+                    let falloff = 1.0 - dist / world_ao_r;
+                    occ += (ndot - 0.08).max(0.0) * falloff * falloff;
+                }
+            }
+            raw_ao[idx] = (occ / 6.0).clamp(0.0, 1.0);
+        }
+    }
+
+    let z_tol = (radius * 0.06).max(1e-3);
+    for py in 0..h {
+        for px in 0..w {
+            let idx = (py * w + px) as usize;
+            let z0 = depth[idx];
+            if !z0.is_finite() {
+                continue;
+            }
+            let mut sum = 0.0f32;
+            let mut wsum = 0.0f32;
+            for dy in -1i32..=1 {
+                let yy = (py as i32 + dy).clamp(0, h as i32 - 1) as u32;
+                for dx in -1i32..=1 {
+                    let xx = (px as i32 + dx).clamp(0, w as i32 - 1) as u32;
+                    let ni = (yy * w + xx) as usize;
+                    let zn = depth[ni];
+                    if zn.is_finite() {
+                        let wz = (-((zn - z0).abs() / z_tol)).exp();
+                        sum += raw_ao[ni] * wz;
+                        wsum += wz;
+                    }
+                }
+            }
+            let ao = if wsum > 1e-5 { sum / wsum } else { raw_ao[idx] };
+            let shade = (1.0 - 0.50 * ao).clamp(0.44, 1.0);
+            let ci = idx * 3;
+            // Preserve emissive self-luminance (> 1.1) while grounding diffuse/specular crevices.
+            let lum = 0.2126 * color[ci] + 0.7152 * color[ci + 1] + 0.0722 * color[ci + 2];
+            let ao_mix = (1.0 - ((lum - 1.0) * 0.65).clamp(0.0, 0.85)).clamp(0.15, 1.0);
+            let s_r = 1.0 - ao_mix * (1.0 - shade.powf(1.06));
+            let s_g = 1.0 - ao_mix * (1.0 - shade.powf(1.02));
+            let s_b = 1.0 - ao_mix * (1.0 - shade.powf(0.95));
+            color[ci] *= s_r;
+            color[ci + 1] *= s_g;
+            color[ci + 2] *= s_b;
+        }
+    }
+
+    // 2. Dual-Scale Separable Gaussian HDR Bloom at half resolution.
+    let bw = (w / 2).max(1);
+    let bh = (h / 2).max(1);
+    let bnpix = (bw * bh) as usize;
+    let mut bright = vec![[0.0f32; 3]; bnpix];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let mut acc = [0.0f32; 3];
+            let mut cnt = 0.0f32;
+            for sy in 0..2u32 {
+                for sx in 0..2u32 {
+                    let px = (bx * 2 + sx).min(w - 1);
+                    let py = (by * 2 + sy).min(h - 1);
+                    let pi = (py * w + px) as usize;
+                    if transparent && depth[pi].is_infinite() {
+                        continue;
+                    }
+                    let c = [color[pi * 3], color[pi * 3 + 1], color[pi * 3 + 2]];
+                    let lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+                    if lum > 0.72 {
+                        let gain = (lum - 0.72) / (lum + 0.40);
+                        acc[0] += c[0] * gain;
+                        acc[1] += c[1] * gain;
+                        acc[2] += c[2] * gain;
+                    }
+                    cnt += 1.0;
+                }
+            }
+            if cnt > 0.0 {
+                bright[(by * bw + bx) as usize] = [acc[0] / 4.0, acc[1] / 4.0, acc[2] / 4.0];
+            }
+        }
+    }
+
+    let blur_1d = |src: &[[f32; 3]], step: i32, horiz: bool| -> Vec<[f32; 3]> {
+        const W: [f32; 5] = [0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216];
+        let mut dst = vec![[0.0f32; 3]; bnpix];
+        for y in 0..bh as i32 {
+            for x in 0..bw as i32 {
+                let base = src[(y as u32 * bw + x as u32) as usize];
+                let mut acc = [base[0] * W[0], base[1] * W[0], base[2] * W[0]];
+                for k in 1..5i32 {
+                    let off = k * step;
+                    let (x0, y0, x1, y1) = if horiz {
+                        (
+                            (x - off).clamp(0, bw as i32 - 1),
+                            y,
+                            (x + off).clamp(0, bw as i32 - 1),
+                            y,
+                        )
+                    } else {
+                        (
+                            x,
+                            (y - off).clamp(0, bh as i32 - 1),
+                            x,
+                            (y + off).clamp(0, bh as i32 - 1),
+                        )
+                    };
+                    let s0 = src[(y0 as u32 * bw + x0 as u32) as usize];
+                    let s1 = src[(y1 as u32 * bw + x1 as u32) as usize];
+                    for c in 0..3 {
+                        acc[c] += (s0[c] + s1[c]) * W[k as usize];
+                    }
+                }
+                dst[(y as u32 * bw + x as u32) as usize] = acc;
+            }
+        }
+        dst
+    };
+
+    let tight_h = blur_1d(&bright, 1, true);
+    let tight = blur_1d(&tight_h, 1, false);
+    let wide_h = blur_1d(&tight, 3, true);
+    let wide = blur_1d(&wide_h, 3, false);
+
+    let sample_bloom = |buf: &[[f32; 3]], u: f32, v: f32| -> [f32; 3] {
+        let fx = (u * bw as f32 - 0.5).clamp(0.0, (bw - 1) as f32);
+        let fy = (v * bh as f32 - 0.5).clamp(0.0, (bh - 1) as f32);
+        let x0 = fx.floor() as u32;
+        let y0 = fy.floor() as u32;
+        let x1 = (x0 + 1).min(bw - 1);
+        let y1 = (y0 + 1).min(bh - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let c00 = buf[(y0 * bw + x0) as usize];
+        let c10 = buf[(y0 * bw + x1) as usize];
+        let c01 = buf[(y1 * bw + x0) as usize];
+        let c11 = buf[(y1 * bw + x1) as usize];
+        let mut res = [0.0f32; 3];
+        for c in 0..3 {
+            let a = c00[c] * (1.0 - tx) + c10[c] * tx;
+            let b = c01[c] * (1.0 - tx) + c11[c] * tx;
+            res[c] = a * (1.0 - ty) + b * ty;
+        }
+        res
+    };
+
+    for py in 0..h {
+        let v = (py as f32 + 0.5) / h as f32;
+        for px in 0..w {
+            let pi = (py * w + px) as usize;
+            if transparent && depth[pi].is_infinite() {
+                continue;
+            }
+            let u = (px as f32 + 0.5) / w as f32;
+            let bt = sample_bloom(&tight, u, v);
+            let bw_s = sample_bloom(&wide, u, v);
+            for c in 0..3 {
+                color[pi * 3 + c] += 0.28 * bt[c] + 0.24 * bw_s[c];
+            }
+        }
+    }
+}
+
+/// Contrast-Adaptive Micro-Sharpening (CAS) in sRGB space to preserve crisp surface grain
+/// after supersample box downsampling without edge ringing.
+fn apply_cas_sharpen(rgba: &mut [u8], w: u32, h: u32, strength: f32) {
+    if w < 4 || h < 4 || strength <= 0.0 {
+        return;
+    }
+    let src = rgba.to_vec();
+    let px_at = |x: u32, y: u32| -> [f32; 3] {
+        let i = ((y * w + x) * 4) as usize;
+        [
+            src[i] as f32 / 255.0,
+            src[i + 1] as f32 / 255.0,
+            src[i + 2] as f32 / 255.0,
+        ]
+    };
+    let luma = |c: [f32; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    let peak = -1.0 / (8.0 - 3.0 * strength.clamp(0.0, 1.0));
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
+            let c = px_at(x, y);
+            let n = px_at(x, y - 1);
+            let s = px_at(x, y + 1);
+            let e = px_at(x + 1, y);
+            let w_p = px_at(x - 1, y);
+            let (lc, ln, ls, le, lw) = (luma(c), luma(n), luma(s), luma(e), luma(w_p));
+            let mn = lc.min(ln).min(ls).min(le).min(lw);
+            let mx = lc.max(ln).max(ls).max(le).max(lw);
+            if mx < 1e-4 {
+                continue;
+            }
+            let amp = ((mn.min(2.0 - mx) / mx).clamp(0.0, 1.0)).sqrt();
+            let wt = amp * peak;
+            let inv = 1.0 / (1.0 + 4.0 * wt);
+            let o = ((y * w + x) * 4) as usize;
+            for ch in 0..3 {
+                let v = ((c[ch] + (n[ch] + s[ch] + e[ch] + w_p[ch]) * wt) * inv).clamp(0.0, 1.0);
+                rgba[o + ch] = (v * 255.0 + 0.5) as u8;
+            }
+        }
+    }
 }
 
 fn d_ggx(ndh: f32, alpha: f32) -> f32 {

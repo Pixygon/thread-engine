@@ -486,10 +486,8 @@ fn emit(plan: &Plan, bound: &[(Need, Bound)], relay: &str) -> Result<WorldManife
             m.prefabs.push(Prefab {
                 id,
                 mesh: MeshRef {
-                    asset: None,
                     builtin: Some(builtin.into()),
-                    shape: None,
-                    resolution: None,
+                    ..Default::default()
                 },
                 material: Some(MaterialRef {
                     base_color: color,
@@ -540,9 +538,7 @@ fn emit(plan: &Plan, bound: &[(Need, Bound)], relay: &str) -> Result<WorldManife
                 id,
                 mesh: MeshRef {
                     asset: Some(asset_id),
-                    builtin: None,
-                    shape: None,
-                    resolution: None,
+                    ..Default::default()
                 },
                 material: None, // the glTF brings its own, PBR-complete
                 extra: Default::default(),
@@ -571,10 +567,8 @@ fn emit(plan: &Plan, bound: &[(Need, Bound)], relay: &str) -> Result<WorldManife
         m.prefabs.push(Prefab {
             id: lamp_pf,
             mesh: MeshRef {
-                asset: None,
                 builtin: Some("cube".into()),
-                shape: None,
-                resolution: None,
+                ..Default::default()
             },
             material: Some(MaterialRef {
                 base_color: [1.0, 0.86, 0.6, 1.0],
@@ -588,10 +582,8 @@ fn emit(plan: &Plan, bound: &[(Need, Bound)], relay: &str) -> Result<WorldManife
         m.prefabs.push(Prefab {
             id: post_pf,
             mesh: MeshRef {
-                asset: None,
                 builtin: Some("cylinder".into()),
-                shape: None,
-                resolution: None,
+                ..Default::default()
             },
             material: Some(MaterialRef {
                 base_color: [0.2, 0.19, 0.22, 1.0],
@@ -675,10 +667,8 @@ fn emit(plan: &Plan, bound: &[(Need, Bound)], relay: &str) -> Result<WorldManife
         m.prefabs.push(Prefab {
             id: quad,
             mesh: MeshRef {
-                asset: None,
                 builtin: Some("quad".into()),
-                shape: None,
-                resolution: None,
+                ..Default::default()
             },
             material: Some(MaterialRef {
                 base_color: [0.96, 0.93, 0.86, 1.0],

@@ -1153,6 +1153,28 @@ fn project_uvs(m: &mut MeshData, mode: UvMode, uv_scale: f32, center: [f32; 3]) 
     let mut colors = Vec::with_capacity(n_idx);
     let mut indices = Vec::with_capacity(n_idx);
 
+    // Shape-wide reference radii snapped to integer tile turns around ±π so adjacent
+    // latitude bands share continuous UVs and the back wrap seam is 100% seamless.
+    let cyl_max_r = m
+        .positions
+        .iter()
+        .map(|q| ((q[0] - center[0]).powi(2) + (q[2] - center[2]).powi(2)).sqrt())
+        .fold(0.0f32, f32::max)
+        .max(0.04);
+    let cyl_turns = (cyl_max_r * 0.82 * std::f32::consts::TAU * uv_scale)
+        .round()
+        .max(1.0);
+
+    let sph_max_r = m
+        .positions
+        .iter()
+        .map(|q| length(sub(*q, center)))
+        .fold(0.0f32, f32::max)
+        .max(0.04);
+    let sph_turns = (sph_max_r * 0.85 * std::f32::consts::TAU * uv_scale)
+        .round()
+        .max(1.0);
+
     for tri in m.indices.chunks(3) {
         let p: [[f32; 3]; 3] = [
             m.positions[tri[0] as usize],
@@ -1162,39 +1184,28 @@ fn project_uvs(m: &mut MeshData, mode: UvMode, uv_scale: f32, center: [f32; 3]) 
         let e1 = sub(p[1], p[0]);
         let e2 = sub(p[2], p[0]);
         let face_n = cross(e1, e2);
+        let fn_unit = normalize(face_n);
 
         // --- texture coordinates for this triangle's three corners ---
         let mut uv3: [[f32; 2]; 3] = [[0.0; 2]; 3];
         match mode {
-            UvMode::Cylindrical => {
-                // u = angle about Y (0..1 around), v = height. The wrap seam
-                // is fixed per triangle: if the corners straddle it, lift the
-                // small angles by a full turn so the face stays continuous.
-                let circumference = {
-                    let r = p
-                        .iter()
-                        .map(|q| ((q[0] - center[0]).powi(2) + (q[2] - center[2]).powi(2)).sqrt())
-                        .fold(0.0f32, f32::max);
-                    (r * std::f32::consts::TAU).max(0.001)
-                };
+            UvMode::Cylindrical if fn_unit[1].abs() <= 0.72 => {
+                // u = angle about Y (snapped integer turns around), v = height.
+                // Horizontal end-caps (|ny| > 0.72) fall through to planar (x, z)
+                // projection so flat disks/steps never degenerate into dv=0 bullseyes.
                 let mut u: [f32; 3] = [0.0; 3];
                 let mut radial: [f32; 3] = [0.0; 3];
                 for i in 0..3 {
                     let (dx, dz) = (p[i][0] - center[0], p[i][2] - center[2]);
                     radial[i] = (dx * dx + dz * dz).sqrt();
-                    u[i] = dz.atan2(dx) / std::f32::consts::TAU + 0.5; // 0..1
+                    u[i] = dz.atan2(dx) / std::f32::consts::TAU + 0.5;
                 }
                 unwrap_angles(&mut u, radial);
                 for i in 0..3 {
-                    uv3[i] = [u[i] * circumference * uv_scale, p[i][1] * uv_scale];
+                    uv3[i] = [u[i] * cyl_turns, p[i][1] * uv_scale];
                 }
             }
-            UvMode::Spherical => {
-                let radius = p
-                    .iter()
-                    .map(|q| length(sub(*q, center)))
-                    .fold(0.0f32, f32::max)
-                    .max(0.001);
+            UvMode::Spherical if fn_unit[1].abs() <= 0.78 => {
                 let mut u: [f32; 3] = [0.0; 3];
                 let mut v: [f32; 3] = [0.0; 3];
                 let mut radial: [f32; 3] = [0.0; 3];
@@ -1207,20 +1218,16 @@ fn project_uvs(m: &mut MeshData, mode: UvMode, uv_scale: f32, center: [f32; 3]) 
                         + 0.5;
                 }
                 unwrap_angles(&mut u, radial);
-                let circumference = radius * std::f32::consts::TAU;
                 for i in 0..3 {
-                    uv3[i] = [
-                        u[i] * circumference * uv_scale,
-                        v[i] * circumference * 0.5 * uv_scale,
-                    ];
+                    uv3[i] = [u[i] * sph_turns, v[i] * sph_turns * 0.5];
                 }
             }
             _ => {
-                // Box: project along the face's dominant axis.
-                let ax = if face_n[0].abs() >= face_n[1].abs() && face_n[0].abs() >= face_n[2].abs()
+                // Box / Planar cap: project along the face's dominant axis.
+                let ax = if fn_unit[0].abs() >= fn_unit[1].abs() && fn_unit[0].abs() >= fn_unit[2].abs()
                 {
                     0
-                } else if face_n[1].abs() >= face_n[2].abs() {
+                } else if fn_unit[1].abs() >= fn_unit[2].abs() {
                     1
                 } else {
                     2
