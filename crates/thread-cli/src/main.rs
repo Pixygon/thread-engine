@@ -223,6 +223,8 @@ fn cmd_model(args: &[String]) -> ExitCode {
     let mut lib: Option<&String> = None;
     let mut material: Option<&str> = None;
     let mut publish = false;
+    let mut critic = false;
+    let mut diag: Option<&String> = None;
     let (mut title, mut tags, mut kind, mut style): (
         Option<&String>,
         Option<&String>,
@@ -240,6 +242,8 @@ fn cmd_model(args: &[String]) -> ExitCode {
             "--views" => views = it.next().and_then(|v| v.parse().ok()).unwrap_or(3),
             "--material" | "-m" => material = it.next().map(|s| s.as_str()),
             "--publish" => publish = true,
+            "--critic" | "-c" => critic = true,
+            "--diag" => diag = it.next(),
             "--title" => title = it.next(),
             "--tags" => tags = it.next(),
             "--kind" => kind = it.next(),
@@ -357,30 +361,70 @@ fn cmd_model(args: &[String]) -> ExitCode {
             Err(e) => eprintln!("⚠ preview failed: {e}"),
         }
     }
+    if critic || diag.is_some() {
+        let report = chisel::critic::critique(&built);
+        println!(
+            "✓ critic score {}/100 (grounded={}, stable={}, floating_islands={}, tris={}, uv_p95={:.2})",
+            report.quality_score,
+            report.grounded,
+            report.stable,
+            report.floating_islands,
+            report.tri_count,
+            report.uv_stretch_p95
+        );
+        for w in &report.warnings {
+            println!("  ⚠ {w}");
+        }
+        for s in &report.suggestions {
+            println!("  → {s}");
+        }
+        if let Some(diag_path) = diag {
+            let computed = chisel::model::compute_sockets(&model, &built);
+            let sock_refs: Vec<([f32; 3], &str)> =
+                computed.iter().map(|(p, n)| (*p, n.as_str())).collect();
+            let png = chisel::preview::render_diagnostic_png(&built, &sock_refs, &report, 384);
+            match std::fs::write(diag_path, &png) {
+                Ok(()) => println!("✓ diagnostic → {diag_path}"),
+                Err(e) => eprintln!("⚠ diagnostic write failed: {e}"),
+            }
+        }
+    }
     // Sharing is the default posture, not a chore: `--publish` sends the
     // RECIPE to the Quarry, which derives the artifact itself. Nothing is
     // uploaded, so nothing can drift from what the program actually makes.
     if publish {
-        let Some(export) = entry else {
-            eprintln!("⚠ --publish needs a recipe (use --lib <part> or --entry <export>)");
-            return ExitCode::FAILURE;
-        };
         let quarry =
             std::env::var("QUARRY_URL").unwrap_or_else(|_| "https://quarry.pixygon.io".to_string());
-        let submission = serde_json::json!({
-            "title": title.cloned().unwrap_or_else(|| pretty_title(export, &args_json)),
-            "description": String::new(),
-            "kind": kind.cloned().unwrap_or_else(|| export.clone()),
-            "style": style.cloned().unwrap_or_default(),
-            "tags": tags
-                .map(|t| t.split(',').map(|s| s.trim().to_string()).collect::<Vec<_>>())
-                .unwrap_or_else(|| vec![export.clone()]),
-            "package": "weft-model",
-            "export": export,
-            "args": args_json,
-            "material": material.unwrap_or(""),
-            "origin": "authored",
-        });
+        let submission = if let Some(export) = entry {
+            serde_json::json!({
+                "title": title.cloned().unwrap_or_else(|| pretty_title(export, &args_json)),
+                "description": String::new(),
+                "kind": kind.cloned().unwrap_or_else(|| export.clone()),
+                "style": style.cloned().unwrap_or_default(),
+                "tags": tags
+                    .map(|t| t.split(',').map(|s| s.trim().to_string()).collect::<Vec<_>>())
+                    .unwrap_or_else(|| vec![export.clone()]),
+                "package": "weft-model",
+                "export": export,
+                "args": args_json,
+                "material": material.unwrap_or(""),
+                "origin": "authored",
+            })
+        } else {
+            let model_val = serde_json::to_value(&model).unwrap_or_default();
+            serde_json::json!({
+                "title": title.cloned().unwrap_or_else(|| pretty_title(&stem, &[])),
+                "description": String::new(),
+                "kind": kind.cloned().unwrap_or_else(|| stem.clone()),
+                "style": style.cloned().unwrap_or_default(),
+                "tags": tags
+                    .map(|t| t.split(',').map(|s| s.trim().to_string()).collect::<Vec<_>>())
+                    .unwrap_or_else(|| vec![stem.clone()]),
+                "package": "chisel",
+                "model": model_val,
+                "origin": "authored",
+            })
+        };
         match post_json(
             &format!("{}/publish", quarry.trim_end_matches('/')),
             &submission,

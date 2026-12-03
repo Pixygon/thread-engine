@@ -664,6 +664,15 @@ pub enum InteractionEffect {
     /// text becomes teleportable: a link-stone under a paragraph carries the
     /// linked article's address.
     Navigate(String),
+    /// Toggle a placement's [`LightEmitter`] and emissive glow on or off.
+    ToggleLight,
+    /// Declaratively patch a placement's live state (`rotate_by`, `move_by`,
+    /// `tint`, `emissive`, `text`, `toggle_spin`) without WASM boilerplate.
+    SetState {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        patch: serde_json::Value,
+    },
 }
 
 /// A CSS-like style rule: a **selector** + the properties it attaches to matching

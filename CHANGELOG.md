@@ -4,9 +4,23 @@ All notable changes to **Thread Engine**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.16.0] — 2026-12-02
+## [0.17.0] — 2026-12-03
 
-_Chisel previews and materials get a visual upgrade, with softer, more natural surfaces and cleaner texture mapping._
+_New light-toggle and state-change interactions, plus model critique and publishing without a recipe in the CLI_
+
+### Added
+- World creators can give interactions two new effects: toggle_light, to switch a light on or off, and set_state, to change a placed object (for example rotate, move or tint it) without writing any WASM. set_state acts on the interacted object unless you name another target.
+- The model command has a new --critic (-c) option that prints a quality score with grounding and stability checks, warnings and suggestions. Use --diag <path> to also save a diagnostic image.
+
+### Improved
+- You can now use --publish on a model that has no recipe export; the model itself is sent to the Quarry.
+
+### Fixed
+- Despawn actions from scripted behaviors that don't specify a position now target the location of the object you interacted with, instead of the world origin.
+
+Codex impact: none
+
+## [0.16.0] — 2026-12-02
 
 ### Added
 - The world manifest format now accepts a multi-part Chisel model or a Grove planting as a prefab's mesh source, and checks embedded models during validation.

@@ -85,6 +85,11 @@ impl WeftBehavior {
     /// Dispatch one interact event. State persists across calls; failures
     /// (fuel, contract) degrade to no actions — the world keeps rendering.
     pub fn on_interact(&mut self, name: &str, slug: Option<&str>) -> Vec<Action> {
+        self.on_interact_at(name, slug, [0.0, 0.0, 0.0])
+    }
+
+    /// Dispatch one interact event with the interacted placement's world coordinates.
+    pub fn on_interact_at(&mut self, name: &str, slug: Option<&str>, pos: [f32; 3]) -> Vec<Action> {
         let entry = &self.module.defs[&self.module.entry];
         let event = project_event(
             &entry.params[1],
@@ -112,7 +117,18 @@ impl WeftBehavior {
             self.state = st;
         }
         match rec.remove("actions") {
-            Some(Value::List(actions)) => actions.into_iter().filter_map(to_action).collect(),
+            Some(Value::List(actions)) => actions
+                .into_iter()
+                .filter_map(|v| {
+                    let mut a = to_action(v)?;
+                    if let Action::Despawn { position } = &mut a {
+                        if *position == [0.0, 0.0, 0.0] {
+                            *position = pos;
+                        }
+                    }
+                    Some(a)
+                })
+                .collect(),
             _ => Vec::new(),
         }
     }

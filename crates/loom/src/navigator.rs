@@ -591,7 +591,12 @@ impl Navigator {
                 }
                 it.hits_done = 0;
             }
-            let mut actions = effects_to_actions(&inter.effects);
+            let self_name = if w.interactables[i].name.is_empty() {
+                w.interactables[i].label.clone()
+            } else {
+                w.interactables[i].name.clone()
+            };
+            let mut actions = effects_to_actions(&inter.effects, &self_name);
             // `despawn` removes the object outright: drop its interactable + the
             // nearest world collider here, and tell the browser to hide its mesh.
             if inter
@@ -623,7 +628,7 @@ impl Navigator {
                 it.name.clone()
             };
             let slug = it.codex.clone();
-            return slot.behavior.on_interact(&name, slug.as_deref());
+            return slot.behavior.on_interact_at(&name, slug.as_deref(), it.position.to_array());
         }
         #[cfg(feature = "behaviors")]
         {
@@ -1093,7 +1098,8 @@ fn nearest_interactable(items: &[InteractableNav], pos: Vec3, radius: f32) -> Op
 /// Translate a declarative interaction's effects into browser [`Action`]s — the
 /// browser performs them. `Despawn` needs runtime object removal and is handled
 /// in a later slice, so it produces no Action yet.
-fn effects_to_actions(effects: &[InteractionEffect]) -> Vec<Action> {
+fn effects_to_actions(effects: &[InteractionEffect], self_name: &str) -> Vec<Action> {
+    let default_target = (!self_name.is_empty()).then(|| self_name.to_string());
     effects
         .iter()
         .filter_map(|e| match e {
@@ -1110,7 +1116,15 @@ fn effects_to_actions(effects: &[InteractionEffect]) -> Vec<Action> {
                 level: None,
             }),
             InteractionEffect::Navigate(to) => Some(Action::Navigate { to: to.clone() }),
-            InteractionEffect::Despawn => None, // runtime removal — next slice
+            InteractionEffect::ToggleLight => Some(Action::SetState {
+                placement: default_target.clone(),
+                patch: serde_json::json!({ "toggle_light": true }),
+            }),
+            InteractionEffect::SetState { target, patch } => Some(Action::SetState {
+                placement: target.clone().or_else(|| default_target.clone()),
+                patch: patch.clone(),
+            }),
+            InteractionEffect::Despawn => None, // runtime removal — handled by caller
         })
         .collect()
 }
@@ -1145,17 +1159,19 @@ mod tests {
         // A creator's effects (parsed from manifest JSON) map to Actions the
         // browser performs. Despawn is deferred → emits nothing yet.
         let effects: Vec<InteractionEffect> = serde_json::from_str(
-            r#"[ {"give_item":{"item":"20100007","count":3}}, {"message":"Chopped!"}, "despawn" ]"#,
+            r#"[ {"give_item":{"item":"20100007","count":3}}, {"message":"Chopped!"}, "toggle_light", {"set_state":{"patch":{"rotate_by":[0,90,0]}}}, "despawn" ]"#,
         )
         .unwrap();
-        let actions = effects_to_actions(&effects);
+        let actions = effects_to_actions(&effects, "shrine_lantern");
         assert_eq!(
             actions.len(),
-            2,
-            "give_item + message emit; despawn deferred"
+            4,
+            "give_item + message + toggle_light + set_state emit; despawn handled by caller"
         );
         assert!(matches!(actions[0], Action::GiveItem { item: 7, count: 3 }));
         assert!(matches!(&actions[1], Action::Notify { text, .. } if text == "Chopped!"));
+        assert!(matches!(&actions[2], Action::SetState { placement: Some(p), patch } if p == "shrine_lantern" && patch["toggle_light"] == true));
+        assert!(matches!(&actions[3], Action::SetState { placement: Some(p), patch } if p == "shrine_lantern" && patch["rotate_by"][1] == 90));
     }
 
     #[test]
