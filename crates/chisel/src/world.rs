@@ -33,10 +33,16 @@ pub struct World {
     levels: Vec<Level>,
     /// How much the land's height follows its provinces (0: one relief everywhere; 1: lowlands to ranges).
     provinces: f32,
+    /// The ground as it is given (a real place's measured height, metres at a point in metres), when the
+    /// world is not raised from its recipe.
+    ground: Option<Ground>,
     cache: Mutex<Cache>,
     /// Woken when a region is done, for those waiting on one another thread is making.
     done: Condvar,
 }
+
+/// A height in metres for any point in metres: see [`World::with_ground`].
+pub type Ground = Arc<dyn Fn(f32, f32) -> f32 + Send + Sync>;
 
 #[derive(Default)]
 struct Cache {
@@ -83,7 +89,7 @@ impl World {
             let ratio = pair[0].cell / pair[1].cell;
             assert!(ratio >= 2.0 && (ratio - ratio.round()).abs() < 1e-4, "each level's cell is a whole number of the next one's");
         }
-        World { recipe, levels, provinces: 0.0, cache: Mutex::new(Cache::default()), done: Condvar::new() }
+        World { recipe, levels, provinces: 0.0, ground: None, cache: Mutex::new(Cache::default()), done: Condvar::new() }
     }
 
     /// With PROVINCES: the recipe's relief at full height only where the land stands high ([`World::rise`]), and
@@ -92,6 +98,21 @@ impl World {
     pub fn with_provinces(mut self, share: f32) -> World {
         self.provinces = share.clamp(0.0, 1.0);
         self
+    }
+
+    /// With the ground GIVEN: its height comes from `ground` (a real place, as measured) and not from the
+    /// recipe's uplift. Such ground has been cut by its own rivers already, so the coarse level leaves it as
+    /// it stands and the fine level only roughens it a little; drainage, climate, soil and cover are read off
+    /// it as off any land. `ground` is asked from several threads and must answer the same every time.
+    /// Set before the first tile is asked for.
+    pub fn with_ground(mut self, ground: Ground) -> World {
+        self.ground = Some(ground);
+        self
+    }
+
+    /// Whether the ground is given ([`World::with_ground`]).
+    pub fn is_given(&self) -> bool {
+        self.ground.is_some()
     }
 
     /// How high the land stands at a point (metres), 0 (lowland) to 1 (the heart of a range): slow noise several
@@ -128,6 +149,9 @@ impl World {
 
     /// The ground before any water has run over it: the recipe's uplift, shaped by the provinces.
     fn uplift(&self, wx: f32, wy: f32, recipe: &TerraStudioRecipe) -> f32 {
+        if let Some(ground) = &self.ground {
+            return ground(wx, wy);
+        }
         let h = terrain::uplift_studio(wx, wy, recipe);
         if self.provinces <= 0.0 {
             return h;
@@ -306,8 +330,14 @@ impl World {
         // at full strength again would turn every slope into gullies.
         let incision = if level == 0 { self.recipe.river_incision } else { self.recipe.river_incision * 0.4 };
         let recipe = TerraStudioRecipe { cell_size: cell, river_incision: incision, ..self.recipe.clone() };
+        // Given ground is left as it stands where it is coarse, and only roughened a little where it is fine.
+        let shaping = match (&self.ground, level) {
+            (None, _) => 1.0,
+            (Some(_), 0) => 0.0,
+            (Some(_), _) => 0.3,
+        };
         let field = if level == 0 {
-            terrain::simulate(&recipe, region, ox as f32, oy as f32, 0, &|wx, wy| self.uplift(wx, wy, &recipe))
+            terrain::simulate_shaped(&recipe, region, ox as f32, oy as f32, 0, &|wx, wy| self.uplift(wx, wy, &recipe), shaping)
         } else {
             // The level above, read smoothly, plus what its grid could not hold: the recipe's uplift at this cell
             // size, less the same uplift as the coarser grid sees it.
@@ -327,7 +357,7 @@ impl World {
                 let (fx, fy) = (((wx as f64 - bx) / up as f64) as f32, ((wy as f64 - by) / up as f64) as f32);
                 smooth_read(&above.height, un, fx, fy) + self.uplift(wx, wy, &recipe) - smooth_read(&seen, un, fx, fy)
             };
-            terrain::simulate(&recipe, region, ox as f32, oy as f32, 0, &base)
+            terrain::simulate_shaped(&recipe, region, ox as f32, oy as f32, 0, &base, shaping)
         };
         let field = Arc::new(field);
         let mut cache = self.cache.lock().unwrap();
@@ -426,5 +456,35 @@ mod tests {
         let spread = (raised.iter().map(|r| (r - mr).powi(2)).sum::<f32>() * eroded.iter().map(|e| (e - me).powi(2)).sum::<f32>()).sqrt();
         assert!(together / spread > 0.8, "raised and eroded heights go together: {}", together / spread);
         assert!((mr - me).abs() < 0.25 * (mr.abs() + me.abs()) + 30.0, "about the same height: {mr} raised, {me} eroded");
+    }
+
+    #[test]
+    fn given_ground_is_kept_as_it_stands() {
+        // A cone 600 m high and 6 km across, standing on a plain 40 m above the sea.
+        let cone = |wx: f32, wy: f32| 40.0 + (600.0 * (1.0 - (wx * wx + wy * wy).sqrt() / 3000.0)).max(0.0);
+        let world = World::new(TerraStudioRecipe { cell_size: 2.5, ..TerraStudioRecipe::default() }).with_ground(Arc::new(cone));
+        assert!(world.is_given());
+        assert_eq!(world.raised(0.0, 0.0), 640.0);
+        // From afar: within a few metres of what was given, everywhere.
+        let far = world.far(-160, -160, 320);
+        let mut worst = 0.0f32;
+        for y in 0..320 {
+            for x in 0..320 {
+                let (wx, wy) = ((x as f32 - 160.0) * world.far_cell(), (y as f32 - 160.0) * world.far_cell());
+                worst = worst.max((far.height[y * 320 + x] - cone(wx, wy)).abs());
+            }
+        }
+        assert!(worst < 6.0, "the far land is the given land: {worst} m off at worst");
+        // Underfoot, on the cone's side: still the cone, roughened by less than a few metres.
+        let (x0, y0) = (400i64, 0i64);
+        let near = world.tile(x0, y0, 64);
+        let mut worst = 0.0f32;
+        for y in 0..64 {
+            for x in 0..64 {
+                let (wx, wy) = ((x0 + x as i64) as f32 * world.cell(), (y0 + y as i64) as f32 * world.cell());
+                worst = worst.max((near.height[y * 64 + x] - cone(wx, wy)).abs());
+            }
+        }
+        assert!(worst < 8.0, "the ground underfoot is the given ground: {worst} m off at worst");
     }
 }

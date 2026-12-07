@@ -4,9 +4,17 @@ All notable changes to **Thread Engine**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.21.0] — 2026-12-07
+## [0.22.0] — 2026-12-07
 
-_Chisel can now cheaply tell how high the land is far away, for drawing distant horizons._
+_Chisel can now build worlds on height data you supply, such as a real place's measured terrain._
+
+### Added
+- Chisel worlds can now use ground you provide, such as a real place's measured height, instead of raising it from the recipe. Drainage, climate, soil and cover are worked out from that ground, which is left uncut in the distant view and only lightly roughened up close.
+- Terrain simulation now has an adjustable shaping strength, from 0 to 1, that controls how much water and frost reshape the ground.
+
+Codex impact: none
+
+## [0.21.0] — 2026-12-07
 
 ### Added
 - The Chisel library can now give a quick land height for any point without simulating water or erosion, cheap enough to draw a horizon tens of kilometres out. These heights stand a little higher and smoother than the eroded terrain of the same place.

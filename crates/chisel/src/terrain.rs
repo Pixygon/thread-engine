@@ -723,6 +723,22 @@ pub fn simulate(
     margin: usize,
     base: &dyn Fn(f32, f32) -> f32,
 ) -> Field {
+    simulate_shaped(r, size, origin_x, origin_y, margin, base, 1.0)
+}
+
+/// [`simulate`], with how much the water and the frost are let work on the ground (`shaping`, 0 to 1). Ground
+/// that is given as it already is (a real place's measured height) has been shaped by its own rivers: at 0
+/// nothing is cut or moved, and the drainage, climate, soil and cover are read off the ground as it stands.
+pub fn simulate_shaped(
+    r: &TerraStudioRecipe,
+    size: usize,
+    origin_x: f32,
+    origin_y: f32,
+    margin: usize,
+    base: &dyn Fn(f32, f32) -> f32,
+    shaping: f32,
+) -> Field {
+    let shaping = shaping.clamp(0.0, 1.0);
     let big = size + margin * 2;
     let cs = r.cell_size.max(0.5);
     let core = r.core();
@@ -746,14 +762,16 @@ pub fn simulate(
     let mut sediment = vec![0.0f32; big * big];
     let (_, default_scale, budget) = r.relief.profile();
     let relief_scale = r.vertical_scale.unwrap_or(default_scale).max(20.0);
-    let incision_dial = r.river_incision.clamp(0.0, 1.0);
+    let incision_dial = r.river_incision.clamp(0.0, 1.0) * shaping;
 
     let wx0 = (origin_x / cs).round() as i64 - margin as i64;
     let wy0 = (origin_y / cs).round() as i64 - margin as i64;
     // Scale droplet pass off on high-hardness bedrock so 13-cell droplet discs
     // do not blur crisp bedrock cliff faces; stream-power handles trunk carving.
     let rill_budget = budget * (0.35 - 0.22 * r.cliff_hardness.clamp(0.0, 1.0)).max(0.08);
-    hydraulic(&mut height, &mut sediment, big, cs, rill_budget, r.seed, wx0, wy0);
+    if shaping > 0.0 {
+        hydraulic(&mut height, &mut sediment, big, cs, rill_budget * shaping, r.seed, wx0, wy0);
+    }
 
     const COUPLED_PASSES: usize = 3;
     for pass in 0..COUPLED_PASSES {
@@ -779,6 +797,7 @@ pub fn simulate(
         } else {
             6
         };
+        let iters = (iters as f32 * shaping).round() as usize;
         thermal_lithology(
             &mut height,
             &mut sediment,
