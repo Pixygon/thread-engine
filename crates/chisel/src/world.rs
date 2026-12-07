@@ -137,6 +137,14 @@ impl World {
         recipe.sea_level + (h - recipe.sea_level) * keep + 22.0 * (1.0 - keep)
     }
 
+    /// The height of the land at a point (metres) as it was raised, before any water ran over it: what the
+    /// land is like too far off to be worth simulating. It costs a few noise lookups, so a horizon can be
+    /// drawn tens of kilometres out. Erosion lowers and cuts the real ground, so this stands a little higher
+    /// and smoother than [`World::far`] says of the same place.
+    pub fn raised(&self, wx: f32, wy: f32) -> f32 {
+        self.uplift(wx, wy, &TerraStudioRecipe { cell_size: self.far_cell(), ..self.recipe.clone() })
+    }
+
     /// Metres per cell of the ground level.
     pub fn cell(&self) -> f32 {
         self.levels[self.levels.len() - 1].cell
@@ -398,5 +406,25 @@ mod tests {
         elsewhere.sort_by(|a, b| a.total_cmp(b));
         let common = elsewhere[elsewhere.len() * 999 / 1000];
         assert!(at_edges <= common * 1.5 + 1.0, "the biggest step at a region edge is {at_edges} m; elsewhere 999 in 1000 are under {common} m");
+    }
+
+    #[test]
+    fn the_raised_land_is_the_far_land_before_water_ran_over_it() {
+        let world = World::with_levels(TerraStudioRecipe::from_recipe(&TerrainRecipe { seed: 9, relief: Relief::Alpine, sea_level: 0.0, latitude: 0.4, wind: [0.85, 0.52], humidity: 0.6, cell_size: 8.0 }), vec![Level { cell: 32.0, region: 32 }, Level { cell: 8.0, region: 48 }]);
+        let far = world.far(0, 0, 24);
+        // Over a stretch of land the two tell the same story: where one is high the other is.
+        let (mut raised, mut eroded) = (Vec::new(), Vec::new());
+        for y in 0..24 {
+            for x in 0..24 {
+                raised.push(world.raised(x as f32 * 32.0, y as f32 * 32.0));
+                eroded.push(far.height[y * 24 + x]);
+            }
+        }
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        let (mr, me) = (mean(&raised), mean(&eroded));
+        let together: f32 = raised.iter().zip(&eroded).map(|(r, e)| (r - mr) * (e - me)).sum();
+        let spread = (raised.iter().map(|r| (r - mr).powi(2)).sum::<f32>() * eroded.iter().map(|e| (e - me).powi(2)).sum::<f32>()).sqrt();
+        assert!(together / spread > 0.8, "raised and eroded heights go together: {}", together / spread);
+        assert!((mr - me).abs() < 0.25 * (mr.abs() + me.abs()) + 30.0, "about the same height: {mr} raised, {me} eroded");
     }
 }

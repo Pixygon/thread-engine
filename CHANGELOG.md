@@ -4,9 +4,16 @@ All notable changes to **Thread Engine**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.20.0] — 2026-12-07
+## [0.21.0] — 2026-12-07
 
-_Trees can now grow into cone-shaped spires like spruces and firs._
+_Chisel can now cheaply tell how high the land is far away, for drawing distant horizons._
+
+### Added
+- The Chisel library can now give a quick land height for any point without simulating water or erosion, cheap enough to draw a horizon tens of kilometres out. These heights stand a little higher and smoother than the eroded terrain of the same place.
+
+Codex impact: none
+
+## [0.20.0] — 2026-12-07
 
 ### Added
 - Tree species have a new optional `spire` setting (0 to 1) that makes side branches shorter the higher they sit. High values give the narrowing cone of a spruce or fir, while the default of 0 leaves branch lengths as they were.
