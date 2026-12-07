@@ -15,6 +15,7 @@
 
 pub mod analytic;
 pub mod builtin;
+pub mod ecs;
 pub mod critic;
 pub mod gltf;
 pub mod impostor;

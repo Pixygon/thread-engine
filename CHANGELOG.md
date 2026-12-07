@@ -4,9 +4,16 @@ All notable changes to **Thread Engine**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.18.0] — 2026-12-07
+## [0.19.0] — 2026-12-07
 
-_Terrain can now stream as one endless, seamless world, with new broken-stone models and a fern plant_
+_The engine's Chisel library gains a way to keep track of changeable things in an endless, streaming world._
+
+### Added
+- Chisel has a new entity system for endless worlds: things such as trees, stones and huts can be removed, changed or added cell by cell, and those edits are reapplied when a cell is loaded again. Only the changes need saving, as JSON text. This is a library building block, and this release does not yet connect it to a running world.
+
+Codex impact: none
+
+## [0.18.0] — 2026-12-07
 
 ### Added
 - Endless terrain: ask for any tile of a landscape, in any order, and it lines up with its neighbours without seams. The same recipe gives the same world, and a coarser far view is available for distant scenery.
