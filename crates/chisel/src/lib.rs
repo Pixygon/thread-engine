@@ -21,7 +21,9 @@ pub mod impostor;
 pub mod model;
 pub mod params;
 pub mod preview;
+pub mod rock;
 pub mod terrain;
+pub mod world;
 pub mod texture;
 pub mod weft_model;
 

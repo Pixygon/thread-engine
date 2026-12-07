@@ -4,19 +4,29 @@ All notable changes to **Thread Engine**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.17.0] — 2026-12-03
+## [0.18.0] — 2026-12-07
 
-_New light-toggle and state-change interactions, plus model critique and publishing without a recipe in the CLI_
+_Terrain can now stream as one endless, seamless world, with new broken-stone models and a fern plant_
 
 ### Added
-- World creators can give interactions two new effects: toggle_light, to switch a light on or off, and set_state, to change a placed object (for example rotate, move or tint it) without writing any WASM. set_state acts on the interacted object unless you name another target.
-- The model command has a new --critic (-c) option that prints a quality score with grounding and stability checks, warnings and suggestions. Use --diag <path> to also save a diagnostic image.
+- Endless terrain: ask for any tile of a landscape, in any order, and it lines up with its neighbours without seams. The same recipe gives the same world, and a coarser far view is available for distant scenery.
+- Optional terrain provinces let one world hold lowlands, foothills and mountain ranges. You can also search a wide area for a spot that matches what you want, such as high ground or a shoreline.
+- New procedural stones: boulders, blocks, slabs and pebbles with flat broken faces and crisp edges. The same settings always produce the same stone.
+- Ferns join the default plant species, growing as rosettes of broad arching fronds in damp, wooded ground.
+
+Codex impact: none
+
+## [0.17.0] — 2026-12-03
+
+### Added
+- World creators can give interactions two new effects: toggle_light, to switch a light on or off, and set_state, to change a placed object (for example rotate, move or tint it) without writing any WASM. set_state acts on the interacted object unless you name another target. _(e8f1af0)_
+- The model command has a new --critic (-c) option that prints a quality score with grounding and stability checks, warnings and suggestions. Use --diag <path> to also save a diagnostic image. _(e8f1af0)_
 
 ### Improved
-- You can now use --publish on a model that has no recipe export; the model itself is sent to the Quarry.
+- You can now use --publish on a model that has no recipe export; the model itself is sent to the Quarry. _(e8f1af0)_
 
 ### Fixed
-- Despawn actions from scripted behaviors that don't specify a position now target the location of the object you interacted with, instead of the world origin.
+- Despawn actions from scripted behaviors that don't specify a position now target the location of the object you interacted with, instead of the world origin. _(e8f1af0)_
 
 Codex impact: none
 

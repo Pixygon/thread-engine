@@ -29,6 +29,8 @@ pub enum Form {
     Flower,
     /// Waist-high mass. Cheap, and it hides the join between grass and tree.
     Shrub,
+    /// A rosette of broad arching fronds from one crown: fern, bracken, dock. What grows in a wood's shade.
+    Fern,
     /// The silhouette layer: what a landscape reads as from a distance.
     Tree,
 }
@@ -198,6 +200,20 @@ pub fn default_species() -> Vec<Species> {
             min_soil: 0.05,
             clumping: 0.70,
             color: [0.44, 0.42, 0.26],
+        },
+        Species {
+            name: "fern",
+            form: Form::Fern,
+            spacing: 1.0,
+            height: (0.30, 0.62),
+            affinity: [0.0, 0.0, 0.0, 0.04, 0.20, 1.0, 0.55, 0.0],
+            max_slope: 0.60,
+            moisture: (0.45, 1.0),
+            temperature: (-2.0, 32.0),
+            tuft: 11,
+            min_soil: 0.12,
+            clumping: 0.80,
+            color: [0.12, 0.30, 0.08],
         },
     ]
 }
@@ -489,25 +505,6 @@ impl Builder {
     fn tri(&mut self, a: u32, b: u32, c: u32) {
         self.m.indices.extend_from_slice(&[a, b, c]);
     }
-    /// A quad, emitted on both faces. Grass with a missing back face goes black
-    /// from half the compass, which is far more obvious than the extra tris.
-    fn quad2(&mut self, p: [[f32; 3]; 4], n: [f32; 3], c0: [f32; 3], c1: [f32; 3], sway: [f32; 4]) {
-        let b = self.m.positions.len() as u32;
-        let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-        let cols = [c0, c0, c1, c1];
-        for i in 0..4 {
-            self.v(p[i], n, uv[i], cols[i], sway[i]);
-        }
-        self.tri(b, b + 1, b + 2);
-        self.tri(b, b + 2, b + 3);
-        let b2 = self.m.positions.len() as u32;
-        let back = [-n[0], -n[1], -n[2]];
-        for i in 0..4 {
-            self.v(p[i], back, uv[i], cols[i], sway[i]);
-        }
-        self.tri(b2, b2 + 2, b2 + 1);
-        self.tri(b2, b2 + 3, b2 + 2);
-    }
 }
 
 /// Tip a vector away from vertical, toward the compass direction `dir`.
@@ -545,49 +542,94 @@ fn rot(p: [f32; 3], yaw: f32) -> [f32; 3] {
     [p[0] * c - p[2] * s, p[1], p[0] * s + p[2] * c]
 }
 
-/// A tapered, bent blade: two segments, so it curves rather than shearing.
+/// A tapered blade that curves from root to tip: five rows of two points along a bent spine.
+///
+/// It is one-sided (draw it without culling) and carries what a renderer needs to move it in the wind as a
+/// blade and not as a rigid card: `uv` is `[its height, how far up this point is (0 root, 1 tip)]`, and the
+/// tangent's fourth number is `2.0`, which marks the point as a blade's. Its normals lean outward across its
+/// width, so it is lit as a rounded thing, and upward, so a lawn does not read as dark slivers.
 fn blade(b: &mut Builder, pl: &Plant, width: f32, bend: f32, sway_scale: f32) {
+    const ROWS: usize = 5;
     let h = pl.height;
-    let (yaw, tip) = (pl.yaw, bend * h);
     let (bs, bc) = pl.tilt_dir.sin_cos();
-    // Segment tops, leaning progressively into the bend direction.
-    let mids = [
-        [bc * tip * 0.22, h * 0.55, bs * tip * 0.22],
-        [bc * tip, h, bs * tip],
-    ];
-    let widths = [width, width * 0.55, 0.0];
-    let mut prev = [0.0f32, 0.0, 0.0];
-    let mut prev_w = widths[0];
-    let mut prev_s = 0.0f32;
-    for (i, top) in mids.iter().enumerate() {
-        let w = widths[i + 1];
-        // Sway grows with the SQUARE of height: a blade pivots at its root, so
-        // the tip travels far and the base barely moves.
-        let s = ((top[1] / h).powi(2)).clamp(0.0, 1.0) * sway_scale;
-        let q = [
-            rot([-prev_w * 0.5, prev[1], prev[2]], yaw),
-            rot([prev_w * 0.5, prev[1], prev[2]], yaw),
-            rot([w * 0.5 + top[0], top[1], top[2]], yaw),
-            rot([-w * 0.5 + top[0], top[1], top[2]], yaw),
+    let reach = bend * h;
+    // The spine: up from the root, over a knee that keeps the lower blade upright, out to the tip. The tip
+    // comes down as it goes out, so a blade that bends more is not a longer blade.
+    let knee = [bc * reach * 0.18, h * 0.60, bs * reach * 0.18];
+    let end = [bc * reach, h * (1.0 - 0.30 * bend * bend), bs * reach];
+    // A blade bends across its flat side; each is turned a little on its spine so a tuft is not a fan of cards.
+    let twist = pl.yaw.sin() * 0.55;
+    let side = rot([-bs, 0.0, bc], twist);
+    let first = b.m.positions.len() as u32;
+    for row in 0..ROWS {
+        let f = row as f32 / (ROWS - 1) as f32;
+        let g = 1.0 - f;
+        let at = [2.0 * g * f * knee[0] + f * f * end[0], 2.0 * g * f * knee[1] + f * f * end[1], 2.0 * g * f * knee[2] + f * f * end[2]];
+        let along = [
+            2.0 * g * knee[0] + 2.0 * f * (end[0] - knee[0]),
+            2.0 * g * knee[1] + 2.0 * f * (end[1] - knee[1]),
+            2.0 * g * knee[2] + 2.0 * f * (end[2] - knee[2]),
         ];
-        let q = [
-            [q[0][0] + prev[0], q[0][1], q[0][2]],
-            [q[1][0] + prev[0], q[1][1], q[1][2]],
-            q[2],
-            q[3],
-        ];
-        // Blades face the light more than they face the camera: an upward-biased
-        // normal is what keeps a lawn from reading as a field of dark slivers.
-        // Root-to-tip AO grounds the tuft in the soil and brightens sunlit tips.
-        let n = rot([0.35, 0.78, 0.0], yaw);
-        let shade0 = 0.74 + 0.34 * (prev[1] / h).clamp(0.0, 1.0);
-        let shade1 = 0.74 + 0.34 * (top[1] / h).clamp(0.0, 1.0);
-        let c0 = [pl.color[0] * shade0, pl.color[1] * shade0, pl.color[2] * shade0];
-        let c1 = [pl.color[0] * shade1, pl.color[1] * shade1, pl.color[2] * shade1];
-        b.quad2(q, n, c0, c1, [prev_s, prev_s, s, s]);
-        prev = *top;
-        prev_w = w;
-        prev_s = s;
+        let face = [side[1] * along[2] - side[2] * along[1], side[2] * along[0] - side[0] * along[2], side[0] * along[1] - side[1] * along[0]];
+        let fl = (face[0] * face[0] + face[1] * face[1] + face[2] * face[2]).sqrt().max(1e-6);
+        let half = width * 0.5 * (1.0 - f.powf(1.7));
+        // Sway grows with the SQUARE of height: a blade pivots at its root, so the tip travels far and the
+        // base barely moves. Root-to-tip shade grounds the tuft in the soil and brightens its sunlit tips.
+        let sway = (f * f).clamp(0.0, 1.0) * sway_scale;
+        let shade = 0.70 + 0.38 * f;
+        let c = [pl.color[0] * shade, pl.color[1] * shade, pl.color[2] * shade];
+        for sign in [-1.0f32, 1.0] {
+            let p = [at[0] + side[0] * half * sign, at[1] + side[1] * half * sign, at[2] + side[2] * half * sign];
+            let n = [
+                face[0] / fl * 0.50 + side[0] * 0.40 * sign,
+                face[1] / fl * 0.50 + side[1] * 0.40 * sign + 0.60,
+                face[2] / fl * 0.50 + side[2] * 0.40 * sign,
+            ];
+            b.v(p, n, [h, f], c, sway);
+            if let Some(t) = b.m.tangents.last_mut() {
+                t[3] = 2.0;
+            }
+        }
+    }
+    for row in 0..(ROWS as u32 - 1) {
+        let i = first + row * 2;
+        b.tri(i, i + 1, i + 3);
+        b.tri(i, i + 3, i + 2);
+    }
+}
+
+/// One frond of a rosette: it leaves the crown toward `ang`, rises to `rise` and arches over to end `len` out;
+/// broadest past its middle, folded a little along its spine so each half catches its own light. Marked as a
+/// blade (see [`blade`]), so a renderer bends it in the wind the same way.
+fn frond(b: &mut Builder, ang: f32, len: f32, rise: f32, width: f32, col: [f32; 3], sway_scale: f32) {
+    const ROWS: usize = 7;
+    let (ds, dc) = ang.sin_cos();
+    let side = [-ds, 0.0, dc];
+    let first = b.m.positions.len() as u32;
+    for row in 0..ROWS {
+        let f = row as f32 / (ROWS - 1) as f32;
+        let at = [dc * len * f, rise * (2.2 * f - 1.6 * f * f) / 0.756, ds * len * f];
+        let dy = rise * (2.2 - 3.2 * f) / 0.756;
+        let up = [-dc * dy, len, -ds * dy];
+        let ul = (up[0] * up[0] + up[1] * up[1] + up[2] * up[2]).sqrt().max(1e-6);
+        let half = width * 0.5 * (std::f32::consts::PI * f.powf(0.6)).sin().max(0.0).powf(0.8);
+        let shade = 0.60 + 0.52 * f;
+        let c = [col[0] * shade, col[1] * shade, col[2] * shade];
+        for sign in [-1.0f32, 0.0, 1.0] {
+            let p = [at[0] + side[0] * half * sign, at[1] + half * 0.30 * sign.abs(), at[2] + side[2] * half * sign];
+            let n = [up[0] / ul - side[0] * 0.45 * sign, up[1] / ul + 0.35, up[2] / ul - side[2] * 0.45 * sign];
+            b.v(p, n, [rise, f], c, (f * f) * sway_scale);
+            if let Some(t) = b.m.tangents.last_mut() {
+                t[3] = 2.0;
+            }
+        }
+    }
+    for row in 0..(ROWS as u32 - 1) {
+        let i = first + row * 3;
+        b.tri(i, i + 1, i + 4);
+        b.tri(i, i + 4, i + 3);
+        b.tri(i + 1, i + 2, i + 5);
+        b.tri(i + 1, i + 5, i + 4);
     }
 }
 
@@ -757,7 +799,7 @@ pub fn build(plants: &[Plant], table: &[Species], detail: Detail) -> chisel::Mes
                     // and splayed individually — the outer transform below only
                     // knows about the tuft as a whole.
                     let bs = b.m.positions.len();
-                    blade(&mut b, &q, q.height * 0.058, 0.30, scale);
+                    blade(&mut b, &q, q.height * 0.044, 0.30, scale);
                     // Blades splay outward from the crown: that is what gives a
                     // tuft its rounded silhouette instead of a bundle of
                     // parallel spikes.
@@ -788,6 +830,28 @@ pub fn build(plants: &[Plant], table: &[Species], detail: Detail) -> chisel::Mes
                 // The bloom sits at the tip and is the only part with the
                 // species colour; the stem stays green.
                 cone(&mut b, [0.0, pl.height * 0.92, 0.0], pl.height * 0.18, pl.height * 0.16, 5, sp.color, 0.9 * scale);
+            }
+            Form::Fern => {
+                if detail != Detail::Near {
+                    continue;
+                }
+                let mut h = (0xfe2a ^ (i as u32).wrapping_mul(2_654_435_761)) | 1;
+                let mut rnd = move || {
+                    h ^= h << 13;
+                    h ^= h >> 17;
+                    h ^= h << 5;
+                    h as f32 / u32::MAX as f32
+                };
+                let n = sp.tuft.max(3);
+                for k in 0..n {
+                    // Fronds go round the crown, the young ones in the middle standing steeper and shorter.
+                    let ang = (k as f32 + rnd() * 0.7) / n as f32 * std::f32::consts::TAU;
+                    let young = rnd().powi(2);
+                    let len = pl.height * (1.15 - 0.55 * young) * (0.8 + 0.4 * rnd());
+                    let rise = pl.height * (0.55 + 0.45 * young) * (0.85 + 0.3 * rnd());
+                    let v = 0.86 + rnd() * 0.24;
+                    frond(&mut b, ang, len, rise, len * 0.20, [pl.color[0] * v, pl.color[1] * v, pl.color[2] * v], scale);
+                }
             }
             Form::Shrub => {
                 if detail == Detail::Far {
@@ -1137,7 +1201,7 @@ mod tests {
     fn geometry_is_wound_outward() {
         let table = default_species();
         for (i, sp) in table.iter().enumerate() {
-            if matches!(sp.form, Form::Grass | Form::Flower) {
+            if matches!(sp.form, Form::Grass | Form::Flower | Form::Fern) {
                 continue;
             }
             let pl = Plant {

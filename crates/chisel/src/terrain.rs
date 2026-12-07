@@ -538,7 +538,7 @@ fn uplift(wx: f32, wy: f32, r: &TerrainRecipe) -> f32 {
     uplift_studio(wx, wy, &TerraStudioRecipe::from_recipe(r))
 }
 
-fn uplift_studio(wx: f32, wy: f32, r: &TerraStudioRecipe) -> f32 {
+pub(crate) fn uplift_studio(wx: f32, wy: f32, r: &TerraStudioRecipe) -> f32 {
     let (base_ridge_share, default_scale, _) = r.relief.profile();
     let scale = r.vertical_scale.unwrap_or(default_scale).max(1.0);
     let hardness = r.cliff_hardness.clamp(0.0, 1.0);
@@ -709,6 +709,20 @@ pub fn generate(r: &TerrainRecipe, size: usize, origin_x: f32, origin_y: f32) ->
 /// Generate one `size × size` tile with explicit [`TerraStudioRecipe`] geological dials.
 pub fn generate_studio(r: &TerraStudioRecipe, size: usize, origin_x: f32, origin_y: f32) -> Field {
     let margin = (size / 4).clamp(8, 48);
+    simulate(r, size, origin_x, origin_y, margin, &|wx, wy| uplift_studio(wx, wy, r))
+}
+
+/// The simulation over ground the caller gives: `base(wx, wy)` is the height in metres before any water has run
+/// over it. [`generate_studio`] passes the recipe's own uplift; [`crate::world`] passes a coarser, already eroded
+/// landscape with the finer detail laid on it. `margin` cells are simulated beyond every edge and trimmed.
+pub fn simulate(
+    r: &TerraStudioRecipe,
+    size: usize,
+    origin_x: f32,
+    origin_y: f32,
+    margin: usize,
+    base: &dyn Fn(f32, f32) -> f32,
+) -> Field {
     let big = size + margin * 2;
     let cs = r.cell_size.max(0.5);
     let core = r.core();
@@ -719,7 +733,7 @@ pub fn generate_studio(r: &TerraStudioRecipe, size: usize, origin_x: f32, origin
         for x in 0..big {
             let wx = origin_x + (x as f32 - margin as f32) * cs;
             let wy = origin_y + (y as f32 - margin as f32) * cs;
-            height[y * big + x] = uplift_studio(wx, wy, r);
+            height[y * big + x] = base(wx, wy);
         }
     }
 
@@ -2189,6 +2203,16 @@ pub fn snow_cover(f: &Field, i: usize) -> f32 {
 }
 
 pub fn ground_albedo(f: &Field, x: usize, y: usize, r: &TerrainRecipe) -> [f32; 3] {
+    let c = ground_albedo_plain(f, f.idx(x, y));
+    // Per-cell variation so a hillside is never one flat wash. Small, and
+    // keyed to position so it is stable across regenerations.
+    let v = 1.0 + value_noise(x as f32 * 0.37, y as f32 * 0.37, r.seed ^ 0xa53f) * 0.07;
+    [c[0] * v, c[1] * v, c[2] * v]
+}
+
+/// [`ground_albedo`] of cell `i` without the per-cell variation: for a caller that streams tiles and keys its own
+/// variation to the world, so it does not restart at every tile.
+pub fn ground_albedo_plain(f: &Field, i: usize) -> [f32; 3] {
     // Ground tints, not map tints: what soil, sand and rock look like underfoot.
     const TINT: [[f32; 3]; 8] = [
         [0.09, 0.16, 0.20], // water — the bed seen through it
@@ -2200,7 +2224,6 @@ pub fn ground_albedo(f: &Field, x: usize, y: usize, r: &TerrainRecipe) -> [f32; 
         [0.19, 0.26, 0.21], // taiga
         [0.44, 0.43, 0.41], // bare rock
     ];
-    let i = f.idx(x, y);
     let base = i * BIOMES.len();
     let mut c = [0.0f32; 3];
     for b in 0..BIOMES.len() {
@@ -2233,11 +2256,7 @@ pub fn ground_albedo(f: &Field, x: usize, y: usize, r: &TerrainRecipe) -> [f32; 
     for k in 0..3 {
         c[k] = c[k] * (1.0 - snow) + [0.92, 0.94, 0.97][k] * snow;
     }
-
-    // Per-cell variation so a hillside is never one flat wash. Small, and
-    // keyed to position so it is stable across regenerations.
-    let v = 1.0 + value_noise(x as f32 * 0.37, y as f32 * 0.37, r.seed ^ 0xa53f) * 0.07;
-    [c[0] * v, c[1] * v, c[2] * v]
+    c
 }
 
 // ---------------------------------------------------------------------------
