@@ -4,9 +4,16 @@ All notable changes to **Thread Engine**. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this file is
 materialized from the Pixygon Changelog API — edit there, not here.
 
-## [0.19.0] — 2026-12-07
+## [0.20.0] — 2026-12-07
 
-_The engine's Chisel library gains a way to keep track of changeable things in an endless, streaming world._
+_Trees can now grow into cone-shaped spires like spruces and firs._
+
+### Added
+- Tree species have a new optional `spire` setting (0 to 1) that makes side branches shorter the higher they sit. High values give the narrowing cone of a spruce or fir, while the default of 0 leaves branch lengths as they were.
+
+Codex impact: none
+
+## [0.19.0] — 2026-12-07
 
 ### Added
 - Chisel has a new entity system for endless worlds: things such as trees, stones and huts can be removed, changed or added cell by cell, and those edits are reapplied when a cell is loaded again. Only the changes need saving, as JSON text. This is a library building block, and this release does not yet connect it to a running world.

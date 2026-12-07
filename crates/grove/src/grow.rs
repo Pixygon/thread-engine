@@ -113,6 +113,10 @@ const SLOT_ROOT_AMP: u32 = 51;
 /// A seedling is a stem, not a point: the least of its trunk a plant ever shows.
 const SPROUT_EXTENSION: f32 = 0.06;
 
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
 fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
@@ -166,6 +170,11 @@ pub struct Species {
     pub wobble: f32,
     /// How far up its parent the first child sprouts, 0..1.
     pub sprout_from: f32,
+    /// How much shorter the laterals get toward their parent's tip, 0..1. At 0 they are all one length
+    /// (a broadleaf's limbs); near 1 the lowest are long and the highest mere stubs, which is the cone of
+    /// a spruce or a fir: one trunk to the top, whorls of boughs narrowing as they climb.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub spire: f32,
     /// Ring vertices around a branch at LOD0.
     pub sides: u32,
     /// Segments along a branch at LOD0.
@@ -238,6 +247,7 @@ impl Default for Species {
             gravity: 0.15,
             wobble: 0.25,
             sprout_from: 0.55,
+            spire: 0.0,
             sides: 10,
             segments: 6,
             flare: 0.6,
@@ -835,7 +845,8 @@ fn potential(s: &Species, seed: u32, withered: bool, segments: u32) -> Vec<Branc
                 let side = rotate(perp(d), d, around);
                 let spread = angle * (1.1 + 0.3 * rnd.at(SLOT_SPREAD));
                 let cdir = norm(add(scale(d, spread.cos()), scale(side, spread.sin())));
-                let clen = parent_len * len_frac * (0.6 + 0.3 * rnd.at(SLOT_LENGTH));
+                let up = ((t - s.sprout_from) / (0.9 - s.sprout_from).max(1e-3)).clamp(0.0, 1.0);
+                let clen = parent_len * len_frac * (0.6 + 0.3 * rnd.at(SLOT_LENGTH)) * (1.0 - s.spire.clamp(0.0, 0.97) * up);
                 let crad = rad * s.child_radius;
                 let segs = child_segments(s, segments, clen);
                 let g = grow_branch(s, withered, &rnd, p, cdir, clen, crad, level, segs, sw, curve, wind);
@@ -2482,5 +2493,30 @@ mod tests {
             let g2 = grow_planting(&back).unwrap();
             assert_eq!(g1.built.parts[0].mesh.positions, g2.built.parts[0].mesh.positions);
         }
+    }
+
+    #[test]
+    fn a_spire_s_boughs_shorten_as_they_climb_and_a_broadleaf_s_do_not() {
+        let reach = |spire: f32| -> (f32, f32) {
+            let species = Species { height: 14.0, levels: 1, branches: vec![24], forks: vec![0], angle: vec![80.0], length: vec![0.25], sprout_from: 0.15, gravity: 0.0, wobble: 0.0, curve: vec![0.0], spire, ..Species::default() };
+            let grown = grow_planting(&Planting { species, seed: 7, ..Planting::default() }).expect("it grows");
+            // How far from the trunk the tree reaches in its lowest and in its highest quarter.
+            let (mut low, mut high) = (0.0f32, 0.0f32);
+            let points: Vec<[f32; 3]> = grown.built.parts.iter().flat_map(|part| part.mesh.positions.iter().copied()).collect();
+            let top = points.iter().map(|p| p[1]).fold(0.0f32, f32::max);
+            for p in &points {
+                let out = p[0].hypot(p[2]);
+                if p[1] > top * 0.15 && p[1] < top * 0.40 {
+                    low = low.max(out);
+                } else if p[1] > top * 0.70 {
+                    high = high.max(out);
+                }
+            }
+            (low, high)
+        };
+        let (low, high) = reach(0.9);
+        assert!(low > high * 2.5, "a spire: {low} m out below, {high} m out above");
+        let (low, high) = reach(0.0);
+        assert!(low < high * 1.6, "a broadleaf: {low} m out below, {high} m out above");
     }
 }
